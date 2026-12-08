@@ -1,0 +1,27 @@
+import dotenv from "dotenv";
+
+dotenv.config();
+
+const requiredEnv = (key: string): string => {
+  const value = process.env[key];
+
+  if (!value) {
+    throw new Error(`Missing environment variable: ${key}`);
+  }
+
+  return value;
+};
+
+const envConfig = {
+  PORT: Number(process.env.PORT) || 8000,
+  NODE_ENV: process.env.NODE_ENV || "development",
+
+  DATABASE_URL: requiredEnv("DATABASE_URL"),
+
+//   REDIS_URL: requiredEnv("REDIS_URL"),
+
+  JWT_ACCESS_SECRET: requiredEnv("JWT_ACCESS_SECRET"),
+  JWT_REFRESH_SECRET: requiredEnv("JWT_REFRESH_SECRET"),
+};
+
+export default envConfig;

@@ -1,7 +1,23 @@
-// This is your Prisma schema file,
-// learn more about it in the docs: https://pris.ly/d/prisma-schema
+// ============================================================================
+// KOOWNER - Saloon management platform (multi-branch, subscription per branch)
+//
+// Hierarchy:
+//   SUPER_ADMIN (Koowner team)
+//     └─ creates ADMIN (saloon owner)
+//          ├─ owns many Branches (Madhapur, KPHB ...)   <- subscription is per Branch
+//          │    ├─ exactly ONE MANAGER per branch (Branch.managerId is @unique)
+//          │    └─ many EMPLOYEES per branch (can log in, see own schedule & sales)
+//          └─ Customers are shared across all branches of that admin
+//
+// Access rules (enforce in your API layer):
+//   SUPER_ADMIN : everything on the platform
+//   ADMIN       : all branches where Branch.adminId = me
+//   MANAGER     : only the branch where Branch.managerId = me
+//   EMPLOYEE    : only own Employee record, shifts, attendance, sale items
+// ============================================================================
 
-// Get a free hosted Postgres database in seconds: `npx create-db`
+
+
 
 generator client {
   provider = "prisma-client"
@@ -10,4 +26,759 @@ generator client {
 
 datasource db {
   provider = "postgresql"
+}
+
+
+
+// ----------------------------------------------------------------------------
+// ENUMS
+// ----------------------------------------------------------------------------
+
+enum Role {
+  SUPER_ADMIN
+  ADMIN
+  MANAGER
+  EMPLOYEE
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  DISABLED
+}
+
+enum BranchStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED // e.g. subscription expired
+}
+
+enum SubscriptionStatus {
+  PENDING   // created, payment not confirmed
+  ACTIVE
+  EXPIRED
+  CANCELLED
+  SUSPENDED
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCESS
+  FAILED
+  REFUNDED
+}
+
+enum PaymentMethod {
+  CASH
+  UPI
+  BANK_TRANSFER
+  CHEQUE
+  RAZORPAY
+  STRIPE
+  OTHER
+}
+
+enum Gender {
+  MALE
+  FEMALE
+  OTHER
+}
+
+enum EmployeeStatus {
+  ACTIVE
+  ON_LEAVE
+  INACTIVE
+  TERMINATED
+}
+
+enum SalaryType {
+  FIXED
+  COMMISSION
+  FIXED_PLUS_COMMISSION
+}
+
+enum AttendanceStatus {
+  PRESENT
+  ABSENT
+  HALF_DAY
+  LEAVE
+  WEEK_OFF
+}
+
+enum LeaveStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum PayrollStatus {
+  DRAFT
+  PAID
+}
+
+enum AppointmentStatus {
+  BOOKED
+  CONFIRMED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+}
+
+enum SaleStatus {
+  DRAFT
+  PARTIALLY_PAID
+  PAID
+  REFUNDED
+  VOID
+}
+
+enum SaleItemType {
+  SERVICE
+  PRODUCT
+}
+
+enum SalePaymentMethod {
+  CASH
+  UPI
+  CARD
+  WALLET
+  OTHER
+}
+
+enum StockMovementType {
+  PURCHASE
+  SALE
+  ADJUSTMENT
+  RETURN
+  DAMAGE
+}
+
+enum TaxRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum ExpenseCategory {
+  RENT
+  SALARY
+  ELECTRICITY
+  PRODUCTS
+  MAINTENANCE
+  MARKETING
+  OTHER
+}
+
+// ----------------------------------------------------------------------------
+// AUTH / USERS
+// ----------------------------------------------------------------------------
+
+model User {
+  id                 String     @id @default(cuid())
+  name               String
+  email              String     @unique
+  phone              String?    @unique
+  passwordHash       String
+  role               Role
+  status             UserStatus @default(ACTIVE)
+  mustChangePassword Boolean    @default(true) // force change after first login
+  lastLoginAt        DateTime?
+  createdAt          DateTime   @default(now())
+  updatedAt          DateTime   @updatedAt
+  deletedAt          DateTime?
+
+  // who created this user (super admin -> admin, admin -> manager, manager -> employee)
+  createdById  String?
+  createdBy    User?   @relation("UserCreator", fields: [createdById], references: [id])
+  createdUsers User[]  @relation("UserCreator")
+
+  adminProfile    AdminProfile?
+  ownedBranches   Branch[]       @relation("BranchOwner")   // role = ADMIN
+  managedBranch   Branch?        @relation("BranchManager") // role = MANAGER (max 1 branch)
+  employeeProfile Employee?                                 // role = EMPLOYEE
+
+  customers            Customer[]            @relation("CustomerOwner")
+  refreshTokens        RefreshToken[]
+  createdSubscriptions Subscription[]        @relation("SubscriptionCreator")
+  recordedPayments     SubscriptionPayment[] @relation("PaymentRecorder")
+  createdAppointments  Appointment[]         @relation("AppointmentCreator")
+  createdSales         Sale[]                @relation("SaleCreator")
+  createdExpenses      Expense[]             @relation("ExpenseCreator")
+  stockMovements       StockMovement[]       @relation("StockMovementCreator")
+  reviewedLeaves       LeaveRequest[]        @relation("LeaveReviewer")
+  setBranchTaxes       BranchTax[]           @relation("TaxSetter")          // super admin only
+  taxChangeRequests    TaxChangeRequest[]    @relation("TaxRequester")       // admin
+  reviewedTaxRequests  TaxChangeRequest[]    @relation("TaxReviewer")        // super admin
+  auditLogs            AuditLog[]
+
+  @@index([role, status])
+}
+
+model AdminProfile {
+  id           String   @id @default(cuid())
+  userId       String   @unique
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  businessName String   // saloon brand name
+  gstin        String?
+  panNumber    String?
+  address      String?
+  city         String?
+  state        String?
+  notes        String?  // internal notes by super admin
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model RefreshToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  userAgent String?
+  ipAddress String?
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+// ----------------------------------------------------------------------------
+// SUBSCRIPTIONS (per branch)
+// ----------------------------------------------------------------------------
+
+model Plan {
+  id             String   @id @default(cuid())
+  name           String   // "1 Month", "3 Months", "1 Year"
+  code           String   @unique // MONTHLY_1, MONTHLY_3, YEARLY_1
+  durationMonths Int      // 1, 3, 12
+  price          Decimal  @db.Decimal(10, 2)
+  currency       String   @default("INR")
+  maxEmployees   Int      @default(10)
+  description    String?
+  features       Json?    // feature flags, e.g. { "inventory": true, "reports": true }
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  subscriptions Subscription[]
+}
+
+model Subscription {
+  id          String             @id @default(cuid())
+  branchId    String
+  branch      Branch             @relation(fields: [branchId], references: [id])
+  planId      String
+  plan        Plan               @relation(fields: [planId], references: [id])
+  status      SubscriptionStatus @default(PENDING)
+  startsAt    DateTime
+  endsAt      DateTime
+  autoRenew   Boolean            @default(false)
+  pricePaid   Decimal            @db.Decimal(10, 2) // snapshot of price at purchase
+  maxEmployees Int               // snapshot of plan limit at purchase
+  cancelledAt DateTime?
+  cancelReason String?
+  createdById String
+  createdBy   User               @relation("SubscriptionCreator", fields: [createdById], references: [id])
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+
+  payments SubscriptionPayment[]
+
+  // NOTE: only ONE ACTIVE subscription per branch should exist at a time.
+  // Enforce in code, or add a partial unique index in a SQL migration:
+  //   CREATE UNIQUE INDEX one_active_sub_per_branch ON "Subscription"("branchId") WHERE status = 'ACTIVE';
+  @@index([branchId, status])
+  @@index([endsAt, status]) // for the daily "expire subscriptions" cron
+}
+
+model SubscriptionPayment {
+  id             String        @id @default(cuid())
+  subscriptionId String
+  subscription   Subscription  @relation(fields: [subscriptionId], references: [id])
+  amount         Decimal       @db.Decimal(10, 2)
+  currency       String        @default("INR")
+  method         PaymentMethod
+  status         PaymentStatus @default(PENDING)
+  invoiceNumber  String?       @unique
+
+  // manual payments
+  referenceNo  String? // UPI txn id / cheque no / bank ref
+  recordedById String? // super admin who marked it paid
+  recordedBy   User?   @relation("PaymentRecorder", fields: [recordedById], references: [id])
+
+  // gateway payments (Razorpay / Stripe) - for later
+  gateway          String?
+  gatewayOrderId   String?
+  gatewayPaymentId String? @unique
+  gatewaySignature String?
+  gatewayResponse  Json?
+
+  notes     String?
+  paidAt    DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@index([subscriptionId])
+  @@index([status])
+}
+
+// ----------------------------------------------------------------------------
+// BRANCHES
+// ----------------------------------------------------------------------------
+
+model Branch {
+  id           String       @id @default(cuid())
+  adminId      String
+  admin        User         @relation("BranchOwner", fields: [adminId], references: [id])
+  name         String       // "Koowner - Madhapur"
+  code         String       // short code per admin: MDP, KPHB
+  addressLine  String?
+  area         String?
+  city         String?
+  state        String?
+  pincode      String?
+  country      String       @default("India")
+  latitude     Float?
+  longitude    Float?
+  phone        String?
+  email        String?
+  gstin        String?
+  timezone     String       @default("Asia/Kolkata")
+  openingHours Json?        // { "mon": {"open":"09:00","close":"21:00"}, ... }
+  status       BranchStatus @default(ACTIVE)
+
+  // ONE manager per branch, and a manager can manage only ONE branch
+  managerId String? @unique
+  manager   User?   @relation("BranchManager", fields: [managerId], references: [id])
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  subscriptions   Subscription[]
+  employees       Employee[]
+  serviceCategories ServiceCategory[]
+  services        Service[]
+  products        Product[]
+  stockMovements  StockMovement[]
+  appointments    Appointment[]
+  sales           Sale[]
+  expenses        Expense[]
+  taxes           BranchTax[]
+  taxRequests     TaxChangeRequest[]
+  auditLogs       AuditLog[]
+
+  @@unique([adminId, code])
+  @@index([adminId, status])
+}
+
+// ----------------------------------------------------------------------------
+// EMPLOYEES (managed by the branch manager)
+// ----------------------------------------------------------------------------
+
+model Employee {
+  id             String         @id @default(cuid())
+  branchId       String
+  branch         Branch         @relation(fields: [branchId], references: [id])
+  userId         String?        @unique // login account (role = EMPLOYEE)
+  user           User?          @relation(fields: [userId], references: [id])
+  employeeCode   String         // per branch, e.g. EMP001
+  name           String
+  phone          String?
+  email          String?
+  gender         Gender?
+  dateOfBirth    DateTime?      @db.Date
+  address        String?
+  designation    String?        // Stylist, Barber, Beautician, Receptionist
+  specialization String?
+  joinedOn       DateTime       @db.Date
+  leftOn         DateTime?      @db.Date
+  salaryType     SalaryType     @default(FIXED)
+  baseSalary     Decimal        @default(0) @db.Decimal(10, 2)
+  commissionPercent Decimal     @default(0) @db.Decimal(5, 2)
+  emergencyContactName  String?
+  emergencyContactPhone String?
+  status         EmployeeStatus @default(ACTIVE)
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  deletedAt      DateTime?
+
+  shifts         Shift[]
+  attendances    Attendance[]
+  leaveRequests  LeaveRequest[]
+  salaryRecords  SalaryRecord[]
+  appointments   Appointment[]
+  saleItems      SaleItem[]
+
+  @@unique([branchId, employeeCode])
+  @@index([branchId, status])
+}
+
+model Shift {
+  id         String   @id @default(cuid())
+  employeeId String
+  employee   Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  date       DateTime @db.Date
+  startsAt   DateTime
+  endsAt     DateTime
+  notes      String?
+  createdAt  DateTime @default(now())
+
+  @@index([employeeId, date])
+}
+
+model Attendance {
+  id         String           @id @default(cuid())
+  employeeId String
+  employee   Employee         @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  date       DateTime         @db.Date
+  checkIn    DateTime?
+  checkOut   DateTime?
+  status     AttendanceStatus @default(PRESENT)
+  notes      String?
+  createdAt  DateTime         @default(now())
+
+  @@unique([employeeId, date])
+}
+
+model LeaveRequest {
+  id           String      @id @default(cuid())
+  employeeId   String
+  employee     Employee    @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  fromDate     DateTime    @db.Date
+  toDate       DateTime    @db.Date
+  reason       String?
+  status       LeaveStatus @default(PENDING)
+  reviewedById String?
+  reviewedBy   User?       @relation("LeaveReviewer", fields: [reviewedById], references: [id])
+  reviewedAt   DateTime?
+  createdAt    DateTime    @default(now())
+
+  @@index([employeeId, status])
+}
+
+model SalaryRecord {
+  id               String        @id @default(cuid())
+  employeeId       String
+  employee         Employee      @relation(fields: [employeeId], references: [id])
+  month            Int           // 1-12
+  year             Int
+  baseAmount       Decimal       @db.Decimal(10, 2)
+  commissionAmount Decimal       @default(0) @db.Decimal(10, 2)
+  bonus            Decimal       @default(0) @db.Decimal(10, 2)
+  deductions       Decimal       @default(0) @db.Decimal(10, 2)
+  netAmount        Decimal       @db.Decimal(10, 2)
+  status           PayrollStatus @default(DRAFT)
+  paidAt           DateTime?
+  createdAt        DateTime      @default(now())
+
+  @@unique([employeeId, year, month])
+}
+
+// ----------------------------------------------------------------------------
+// CUSTOMERS (shared across all branches of one admin)
+// ----------------------------------------------------------------------------
+
+model Customer {
+  id            String    @id @default(cuid())
+  adminId       String
+  admin         User      @relation("CustomerOwner", fields: [adminId], references: [id])
+  name          String
+  phone         String
+  email         String?
+  gender        Gender?
+  dateOfBirth   DateTime? @db.Date
+  notes         String?   // allergies, preferences
+  loyaltyPoints Int       @default(0)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime?
+
+  appointments Appointment[]
+  sales        Sale[]
+
+  @@unique([adminId, phone])
+  @@index([adminId, name])
+}
+
+// ----------------------------------------------------------------------------
+// SERVICES & PRODUCTS (per branch)
+// ----------------------------------------------------------------------------
+
+model ServiceCategory {
+  id        String    @id @default(cuid())
+  branchId  String
+  branch    Branch    @relation(fields: [branchId], references: [id])
+  name      String    // Hair, Skin, Nails, Spa
+  createdAt DateTime  @default(now())
+
+  services Service[]
+
+  @@unique([branchId, name])
+}
+
+model Service {
+  id          String           @id @default(cuid())
+  branchId    String
+  branch      Branch           @relation(fields: [branchId], references: [id])
+  categoryId  String?
+  category    ServiceCategory? @relation(fields: [categoryId], references: [id])
+  name        String
+  description String?
+  durationMin Int              @default(30)
+  price       Decimal          @db.Decimal(10, 2)
+  isActive    Boolean          @default(true)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  appointmentServices AppointmentService[]
+  saleItems           SaleItem[]
+
+  @@index([branchId, isActive])
+}
+
+model Product {
+  id           String   @id @default(cuid())
+  branchId     String
+  branch       Branch   @relation(fields: [branchId], references: [id])
+  sku          String
+  name         String
+  brand        String?
+  costPrice    Decimal  @db.Decimal(10, 2)
+  sellPrice    Decimal  @db.Decimal(10, 2)
+  stockQty     Int      @default(0)
+  reorderLevel Int      @default(5)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  stockMovements StockMovement[]
+  saleItems      SaleItem[]
+
+  @@unique([branchId, sku])
+}
+
+model StockMovement {
+  id          String            @id @default(cuid())
+  branchId    String
+  branch      Branch            @relation(fields: [branchId], references: [id])
+  productId   String
+  product     Product           @relation(fields: [productId], references: [id])
+  type        StockMovementType
+  quantity    Int               // positive = stock in, negative = stock out
+  reason      String?
+  createdById String
+  createdBy   User              @relation("StockMovementCreator", fields: [createdById], references: [id])
+  createdAt   DateTime          @default(now())
+
+  @@index([productId, createdAt])
+  @@index([branchId, createdAt])
+}
+
+// ----------------------------------------------------------------------------
+// APPOINTMENTS
+// ----------------------------------------------------------------------------
+
+model Appointment {
+  id          String            @id @default(cuid())
+  branchId    String
+  branch      Branch            @relation(fields: [branchId], references: [id])
+  customerId  String
+  customer    Customer          @relation(fields: [customerId], references: [id])
+  employeeId  String?
+  employee    Employee?         @relation(fields: [employeeId], references: [id])
+  startsAt    DateTime
+  endsAt      DateTime
+  status      AppointmentStatus @default(BOOKED)
+  notes       String?
+  createdById String
+  createdBy   User              @relation("AppointmentCreator", fields: [createdById], references: [id])
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  services AppointmentService[]
+  sale     Sale?
+
+  @@index([branchId, startsAt])
+  @@index([employeeId, startsAt])
+  @@index([customerId])
+}
+
+model AppointmentService {
+  id            String      @id @default(cuid())
+  appointmentId String
+  appointment   Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  serviceId     String
+  service       Service     @relation(fields: [serviceId], references: [id])
+  price         Decimal     @db.Decimal(10, 2) // snapshot
+
+  @@unique([appointmentId, serviceId])
+}
+
+// ----------------------------------------------------------------------------
+// SALES / BILLING
+// ----------------------------------------------------------------------------
+
+model Sale {
+  id             String     @id @default(cuid())
+  branchId       String
+  branch         Branch     @relation(fields: [branchId], references: [id])
+  customerId     String?    // null = walk-in
+  customer       Customer?  @relation(fields: [customerId], references: [id])
+  appointmentId  String?    @unique
+  appointment    Appointment? @relation(fields: [appointmentId], references: [id])
+  invoiceNumber  String     // per branch sequence, e.g. MDP-2026-000123
+  subtotal       Decimal    @db.Decimal(10, 2)
+  discountAmount Decimal    @default(0) @db.Decimal(10, 2)
+  taxName        String?    // snapshot, e.g. "GST"
+  taxPercent     Decimal    @default(0) @db.Decimal(5, 2) // snapshot of branch tax at billing time
+  taxAmount      Decimal    @default(0) @db.Decimal(10, 2)
+  totalAmount    Decimal    @db.Decimal(10, 2)
+  paidAmount     Decimal    @default(0) @db.Decimal(10, 2)
+  status         SaleStatus @default(DRAFT)
+  notes          String?
+  createdById    String
+  createdBy      User       @relation("SaleCreator", fields: [createdById], references: [id])
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  items    SaleItem[]
+  payments SalePayment[]
+
+  @@unique([branchId, invoiceNumber])
+  @@index([branchId, createdAt])
+  @@index([customerId])
+}
+
+model SaleItem {
+  id               String       @id @default(cuid())
+  saleId           String
+  sale             Sale         @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  type             SaleItemType
+  serviceId        String?
+  service          Service?     @relation(fields: [serviceId], references: [id])
+  productId        String?
+  product          Product?     @relation(fields: [productId], references: [id])
+  employeeId       String?      // who performed the service / sold the product
+  employee         Employee?    @relation(fields: [employeeId], references: [id])
+  name             String       // snapshot of service/product name
+  quantity         Int          @default(1)
+  unitPrice        Decimal      @db.Decimal(10, 2)
+  discountAmount   Decimal      @default(0) @db.Decimal(10, 2)
+  taxAmount        Decimal      @default(0) @db.Decimal(10, 2)
+  totalAmount      Decimal      @db.Decimal(10, 2)
+  commissionAmount Decimal      @default(0) @db.Decimal(10, 2) // snapshot for payroll
+
+  @@index([saleId])
+  @@index([employeeId])
+}
+
+model SalePayment {
+  id          String            @id @default(cuid())
+  saleId      String
+  sale        Sale              @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  method      SalePaymentMethod
+  amount      Decimal           @db.Decimal(10, 2)
+  referenceNo String?
+  paidAt      DateTime          @default(now())
+
+  @@index([saleId])
+}
+
+// ----------------------------------------------------------------------------
+// EXPENSES
+// ----------------------------------------------------------------------------
+
+model Expense {
+  id          String          @id @default(cuid())
+  branchId    String
+  branch      Branch          @relation(fields: [branchId], references: [id])
+  category    ExpenseCategory
+  amount      Decimal         @db.Decimal(10, 2)
+  spentOn     DateTime        @db.Date
+  description String?
+  createdById String
+  createdBy   User            @relation("ExpenseCreator", fields: [createdById], references: [id])
+  createdAt   DateTime        @default(now())
+
+  @@index([branchId, spentOn])
+}
+
+// ----------------------------------------------------------------------------
+// TAX (branch-wise, ONLY super admin can create/change; admin can only request)
+// ----------------------------------------------------------------------------
+
+// Each tax change creates a NEW row and closes the old one, so history is kept.
+// Billing reads the row where isActive = true for that branch, then copies
+// name + percent into Sale (snapshot) so old invoices never change.
+model BranchTax {
+  id            String    @id @default(cuid())
+  branchId      String
+  branch        Branch    @relation(fields: [branchId], references: [id])
+  name          String    @default("GST")
+  percentage    Decimal   @db.Decimal(5, 2) // 10.00 = 10%
+  isInclusive   Boolean   @default(false)   // false = tax added on top of price
+  isActive      Boolean   @default(true)
+  effectiveFrom DateTime  @default(now())
+  effectiveTo   DateTime? // set when replaced by a newer tax row
+  setById       String    // must be a SUPER_ADMIN (check in code)
+  setBy         User      @relation("TaxSetter", fields: [setById], references: [id])
+  createdAt     DateTime  @default(now())
+
+  createdFromRequest TaxChangeRequest? // set when created by approving a request
+
+  // Only ONE active tax per branch. Add this partial unique index in a SQL migration:
+  //   CREATE UNIQUE INDEX one_active_tax_per_branch ON "BranchTax"("branchId") WHERE "isActive" = true;
+  @@index([branchId, isActive])
+}
+
+// Admin asks for a tax change; super admin approves/rejects.
+// On APPROVE: close the current BranchTax, create a new one, link it in appliedTaxId.
+model TaxChangeRequest {
+  id               String           @id @default(cuid())
+  branchId         String
+  branch           Branch           @relation(fields: [branchId], references: [id])
+  requestedById    String           // the ADMIN
+  requestedBy      User             @relation("TaxRequester", fields: [requestedById], references: [id])
+  currentPercent   Decimal          @db.Decimal(5, 2) // snapshot when requested
+  requestedPercent Decimal          @db.Decimal(5, 2)
+  reason           String
+  status           TaxRequestStatus @default(PENDING)
+  reviewedById     String?
+  reviewedBy       User?            @relation("TaxReviewer", fields: [reviewedById], references: [id])
+  reviewedAt       DateTime?
+  reviewNote       String?
+  appliedTaxId     String?          @unique
+  appliedTax       BranchTax?       @relation(fields: [appliedTaxId], references: [id])
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  @@index([branchId, status])
+  @@index([status, createdAt]) // super admin's "pending requests" list
+}
+
+// ----------------------------------------------------------------------------
+// AUDIT LOG
+// ----------------------------------------------------------------------------
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  actor      User?    @relation(fields: [actorId], references: [id])
+  branchId   String?
+  branch     Branch?  @relation(fields: [branchId], references: [id])
+  action     String   // CREATE_MANAGER, SUBSCRIPTION_ACTIVATED, SALE_VOIDED ...
+  entity     String   // table name
+  entityId   String?
+  metadata   Json?
+  ipAddress  String?
+  createdAt  DateTime @default(now())
+
+  @@index([actorId, createdAt])
+  @@index([branchId, createdAt])
+  @@index([entity, entityId])
 }

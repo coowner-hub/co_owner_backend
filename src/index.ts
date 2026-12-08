@@ -4,6 +4,10 @@ import errorMiddleware from "./middlewares/error.middleware";
 import notFoundMiddleware from "./middlewares/not-found.middleware";
 import requestLogger from "./middlewares/request-logger.middleware";
 import logger from "./config/logger";
+
+import { connectDatabase ,disconnectDatabase } from "./config/db.js";
+
+// connectDatabase()
 const app = express();
 
 // logger rigister 
@@ -32,8 +36,47 @@ app.use(notFoundMiddleware);
 // Global error handler (always last)
 app.use(errorMiddleware);
 
-const PORT = envConfig.PORT;
-app.listen(PORT , ()=>{
-    console.log(`server start at http://localhost:${PORT}`)
-    logger.info(`server start at http://localhost:${PORT}`)
-})
+
+
+const startServer = async (): Promise<void> => {
+  try {
+    // Connect PostgreSQL before starting server
+    await connectDatabase();
+
+    const server = app.listen(envConfig.PORT, () => {
+      logger.info(`Server running on port ${envConfig.PORT}`);
+    });
+
+    // Graceful shutdown
+    const shutdown = async (signal: string): Promise<void> => {
+      logger.info(`${signal} received. Shutting down...`);
+
+      server.close(async () => {
+        try {
+          await disconnectDatabase();
+
+          logger.info("Server shutdown completed");
+          process.exit(0);
+        } catch (error) {
+          logger.error({ err: error }, "Shutdown failed");
+          process.exit(1);
+        }
+      });
+    };
+
+    process.on("SIGTERM", () => void shutdown("SIGTERM"));
+    process.on("SIGINT", () => void shutdown("SIGINT"));
+
+  } catch (error) {
+    logger.fatal({ err: error }, "Server startup failed");
+    process.exit(1);
+  }
+};
+
+void startServer();
+
+// const PORT = envConfig.PORT;
+// app.listen(PORT , ()=>{
+//     console.log(`server start at http://localhost:${PORT}`)
+//     logger.info(`server start at http://localhost:${PORT}`)
+// })

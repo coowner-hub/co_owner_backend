@@ -2,12 +2,10 @@
 // Creates the first SUPER_ADMIN and the default subscription plans.
 // Safe to run more than once (upsert), and it never overwrites an existing password.
 
-
-
 import "dotenv/config";
 
 import { PrismaPg } from "@prisma/adapter-pg";
-import { PrismaClient, Role } from "../generated/prisma/client";
+import { PrismaClient, Role } from "../generated/prisma/client.js";
 import bcrypt from "bcryptjs";
 
 const connectionString = process.env.DATABASE_URL;
@@ -18,6 +16,9 @@ if (!connectionString) {
 
 const adapter = new PrismaPg({
   connectionString,
+   ssl: {
+    rejectUnauthorized: false,
+  },
 });
 
 const prisma = new PrismaClient({
@@ -27,7 +28,7 @@ const prisma = new PrismaClient({
 async function main(): Promise<void> {
   const email = process.env.SUPER_ADMIN_EMAIL;
   const password = process.env.SUPER_ADMIN_PASSWORD;
-  const name = process.env.SUPER_ADMIN_NAME ?? "Co Owner Super Admin";
+  const name = process.env.SUPER_ADMIN_NAME ?? "Ko Owner Super Admin";
 
   if (!email || !password) {
     throw new Error(
@@ -38,14 +39,6 @@ async function main(): Promise<void> {
   // Hash password
   const passwordHash = await bcrypt.hash(password, 12);
 
-
-  console.log("Database:", await prisma.$queryRaw` SELECT current_user, current_database() `);
-
-    console.log("Testing User table access...");
-
-    console.log(
-    await prisma.user.count()
-    );
 
   // Create first SUPER_ADMIN if it doesn't already exist
   await prisma.user.upsert({

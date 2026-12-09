@@ -1,5 +1,6 @@
 
 import { Response } from "express";
+import HttpStatus from "../constants/http-status.js";
 
 interface ApiResponseOptions<T> {
   message?: string;
@@ -34,7 +35,7 @@ class ApiResponse<T> implements ApiResponseBody<T> {
 
 const sendResponse = <T>(
   res: Response,
-  statusCode = 200,
+  statusCode = HttpStatus.OK,
   options: ApiResponseOptions<T> = {}
 ): Response<ApiResponseBody<T>> => {
   const response = new ApiResponse<T>(options);

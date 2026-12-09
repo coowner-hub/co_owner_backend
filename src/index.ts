@@ -1,11 +1,15 @@
 import envConfig from "./config/env.config.js";
 import express,{Request,Response} from "express";
+import cookieParser from "cookie-parser";
 import errorMiddleware from "./middlewares/error.middleware.js";
 import notFoundMiddleware from "./middlewares/not-found.middleware.js";
 import requestLogger from "./middlewares/request-logger.middleware.js";
 import logger from "./config/logger.js";
 
 import { connectDatabase ,disconnectDatabase } from "./config/db.js";
+
+import authRouter from "./routes/auth.routes.js"
+import healthRouter from "./routes/health.routes.js";
 
 // connectDatabase()
 const app = express();
@@ -15,7 +19,7 @@ const app = express();
 app.use(requestLogger)
 
 //middlewares 
-
+app.use(cookieParser())
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
@@ -27,7 +31,11 @@ app.get("/",(_req : Request,res :Response)=>{
 })
 
 // Routes
-// app.use("/api/v1/auth", authRoutes);
+
+app.use("/api/v1/health", healthRouter);
+
+app.use("/api/v1/auth", authRouter);
+
 // app.use("/api/v1/users", userRoutes);
 
 // Handle unknown routes

@@ -1,4 +1,5 @@
 
+import HttpStatus from "../../constants/http-status.js";
 import ApiError from "./api-error.js";
 
 class ValidationError extends ApiError {
@@ -7,7 +8,7 @@ class ValidationError extends ApiError {
     errors: unknown = null
   ) {
     super({
-      statusCode: 400,
+      statusCode: HttpStatus.BAD_REQUEST,
       message,
       errors,
     });

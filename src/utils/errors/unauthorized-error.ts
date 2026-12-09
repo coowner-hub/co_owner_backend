@@ -1,10 +1,11 @@
 
+import HttpStatus from "../../constants/http-status.js";
 import ApiError from "./api-error.js";
 
 class UnauthorizedError extends ApiError {
   constructor(message = "Unauthorized access") {
     super({
-      statusCode: 401,
+      statusCode: HttpStatus.UNAUTHORIZED,
       message,
     });
   }

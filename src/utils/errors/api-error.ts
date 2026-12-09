@@ -1,3 +1,4 @@
+import HttpStatus from "../../constants/http-status.js";
 
 export interface ApiErrorOptions {
   statusCode?: number;
@@ -13,7 +14,7 @@ class ApiError extends Error {
   public isOperational: boolean;
 
   constructor({
-    statusCode = 500,
+    statusCode = HttpStatus.INTERNAL_SERVER_ERROR,
     message = "Internal Server Error",
     errors = null,
     isOperational = true,

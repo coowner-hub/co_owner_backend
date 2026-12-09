@@ -8,6 +8,9 @@ import logger from "./logger.js";
 // Create PostgreSQL adapter
 const adapter = new PrismaPg({
   connectionString: envConfig.DATABASE_URL,
+   ssl: {
+    rejectUnauthorized: false,
+  },
 });
 
 // Create Prisma Client

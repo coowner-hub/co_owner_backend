@@ -1,9 +1,9 @@
 
 import { PrismaPg } from "@prisma/adapter-pg";
-import { PrismaClient } from "../../generated/prisma/client";
+import { PrismaClient } from "../../generated/prisma/client.js";
 
-import envConfig from "./env.config";
-import logger from "./logger";
+import envConfig from "./env.config.js";
+import logger from "./logger.js";
 
 // Create PostgreSQL adapter
 const adapter = new PrismaPg({

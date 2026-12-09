@@ -1,8 +1,8 @@
 
 import { Request, Response, NextFunction } from "express";
 
-import ApiError from "../utils/errors/api-error";
-import logger from "../config/logger";
+import ApiError from "../utils/errors/api-error.js";
+import logger from "../config/logger.js";
 
 const errorMiddleware = (
   err: Error,

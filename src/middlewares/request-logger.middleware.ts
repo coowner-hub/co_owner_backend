@@ -1,7 +1,7 @@
 
-import pinoHttp from "pino-http";
+import {pinoHttp} from "pino-http";
 
-import logger from "../config/logger";
+import logger from "../config/logger.js";
 
 const requestLogger = pinoHttp({
   logger,

@@ -1,7 +1,7 @@
 
 import { Request, Response, NextFunction } from "express";
 
-import { NotFoundError } from "../utils/errors";
+import { NotFoundError } from "../utils/errors/index.js";
 
 const notFoundMiddleware = (
   req: Request,

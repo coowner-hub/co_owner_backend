@@ -1,5 +1,5 @@
 
-import ApiError from "./api-error";
+import ApiError from "./api-error.js";
 
 class UnauthorizedError extends ApiError {
   constructor(message = "Unauthorized access") {

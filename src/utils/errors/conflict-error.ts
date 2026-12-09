@@ -1,5 +1,5 @@
 
-import ApiError from "./api-error";
+import ApiError from "./api-error.js";
 
 class ConflictError extends ApiError {
   constructor(message = "Resource already exists") {

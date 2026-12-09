@@ -1,7 +1,7 @@
 
 import { Request, Response, NextFunction, RequestHandler } from "express";
 import { ZodSchema } from "zod";
-import { ValidationError } from "../utils/errors";
+import { ValidationError } from "../utils/errors/index.js";
 
 type ValidationSchemas = {
   body?: ZodSchema;

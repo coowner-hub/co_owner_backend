@@ -1,5 +1,5 @@
 
-import ApiError from "./api-error";
+import ApiError from "./api-error.js";
 
 class ForbiddenError extends ApiError {
   constructor(message = "You do not have permission to perform this action") {

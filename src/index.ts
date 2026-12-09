@@ -1,9 +1,9 @@
-import envConfig from "./config/env.config";
+import envConfig from "./config/env.config.js";
 import express,{Request,Response} from "express";
-import errorMiddleware from "./middlewares/error.middleware";
-import notFoundMiddleware from "./middlewares/not-found.middleware";
-import requestLogger from "./middlewares/request-logger.middleware";
-import logger from "./config/logger";
+import errorMiddleware from "./middlewares/error.middleware.js";
+import notFoundMiddleware from "./middlewares/not-found.middleware.js";
+import requestLogger from "./middlewares/request-logger.middleware.js";
+import logger from "./config/logger.js";
 
 import { connectDatabase ,disconnectDatabase } from "./config/db.js";
 

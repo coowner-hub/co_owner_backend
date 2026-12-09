@@ -1,7 +1,7 @@
 
 import jwt, { SignOptions, JwtPayload } from "jsonwebtoken";
-import envConfig from "../config/env.config";
-import { UserRole } from "../constants/roles";
+import envConfig from "../config/env.config.js";
+import { UserRole } from "../constants/roles.js";
 // export type UserRole =
 //   | "SUPER_ADMIN"
 //   | "ADMIN"

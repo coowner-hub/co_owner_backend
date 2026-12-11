@@ -1,5 +1,5 @@
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import ApiError from "../utils/errors/api-error.js";
 import {
   comparePassword,
@@ -18,7 +18,14 @@ import {
   updateUserPassword,
   findUserForRefresh,
   rotateRefreshSession,
-  findValidRefreshSession
+  findValidRefreshSession,
+  findUserForPasswordReset,
+  createPasswordResetToken,
+  completePasswordReset,
+  revokeRefreshSession,
+  revokeAllRefreshSessions,
+  findActiveRefreshSessions,
+  revokeUserRefreshSession
 } from "../repositories/auth.repository.js";
 
 
@@ -27,6 +34,7 @@ import UnauthorizedError from "../utils/errors/unauthorized-error.js";
 import ForbiddenError from "../utils/errors/forbidden-error.js";
 import HttpStatus from "../constants/http-status.js";
 import NotFoundError from "../utils/errors/not-found-error.js";
+import { sendPasswordResetEmail } from "./email.service.js";
 
 
 interface SuperAdminLoginInput {
@@ -228,3 +236,100 @@ export const refreshAuthSession = async (refreshToken: string) => {
     },
   };
 };
+
+// forgot password 
+
+const hashResetToken = (token: string): string => {
+  return createHash("sha256").update(token).digest("hex");
+};
+
+export const forgotPassword = async (email: string): Promise<void> => {
+  const user = await findUserForPasswordReset(email);
+
+  // Do not reveal whether the email is registered.
+  if (!user || user.status !== "ACTIVE") {
+    return;
+  }
+
+  // Generate a cryptographically secure token.
+  const resetToken = randomBytes(32).toString("hex");
+
+  const tokenHash = hashResetToken(resetToken);
+
+  const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
+
+  await createPasswordResetToken({
+    userId: user.id,
+    tokenHash,
+    expiresAt,
+  });
+
+  await sendPasswordResetEmail({
+    email: user.email,
+    name: user.name,
+    resetToken,
+  });
+};
+
+export const resetPassword = async (
+  token: string,
+  newPassword: string
+): Promise<void> => {
+  const tokenHash = hashResetToken(token);
+
+  const passwordHash = await hashPassword(newPassword);
+
+  const isResetSuccessful = await completePasswordReset({
+    tokenHash,
+    passwordHash,
+  });
+
+  if (!isResetSuccessful) {
+    throw new UnauthorizedError(
+      "Invalid or expired password reset link"
+    );
+  }
+};
+
+//logout
+
+
+export const logoutAuthSession = async (
+  userId: string,
+  sessionId: string
+): Promise<void> => {
+  await revokeRefreshSession(sessionId, userId);
+};
+
+
+// logout all divices
+export const logoutAllDevices = async (
+  userId: string
+): Promise<number> => {
+  return revokeAllRefreshSessions(userId);
+};
+
+
+// get active device & remove particular divice 
+
+
+export const getActiveSessions = async (userId: string) => {
+  return findActiveRefreshSessions(userId);
+};
+
+export const revokeDeviceSession = async (
+  userId: string,
+  sessionId: string
+): Promise<void> => {
+  const revoked = await revokeUserRefreshSession(
+    sessionId,
+    userId
+  );
+
+  if (!revoked) {
+    throw new NotFoundError(
+      "Active session not found"
+    );
+  }
+};
+

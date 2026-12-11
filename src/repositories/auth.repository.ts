@@ -1,6 +1,7 @@
 
 import { createHash } from "node:crypto";
 import prisma from "../config/db.js";
+import { CompletePasswordResetInput, CreatePasswordResetTokenInput } from "../types/auth.types.js";
 
 interface CreateRefreshSessionInput {
   sessionId: string;
@@ -34,16 +35,17 @@ export const createRefreshSession = async ({
   );
 
   return prisma.$transaction(async (tx) => {
-    // Revoke all previous sessions for this user.
-    await tx.refreshToken.updateMany({
-      where: {
-        userId,
-        revokedAt: null,
-      },
-      data: {
-        revokedAt: new Date(),
-      },
-    });
+    // Revoke all previous sessions for this user. logout all prious sessions 
+
+    // await tx.refreshToken.updateMany({
+    //   where: {
+    //     userId,
+    //     revokedAt: null,
+    //   },
+    //   data: {
+    //     revokedAt: new Date(),
+    //   },
+    // });
 
     // Create the new refresh-token session.
     await tx.refreshToken.create({
@@ -218,6 +220,244 @@ export const rotateRefreshSession = async (
     data: {
       tokenHash: newTokenHash,
       expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+    },
+  });
+
+  return result.count === 1;
+};
+
+
+
+// password reset 
+
+// interface CreatePasswordResetTokenInput {
+//   userId: string;
+//   tokenHash: string;
+//   expiresAt: Date;
+// }
+
+
+export const findUserForPasswordReset = async (email: string) => {
+  return prisma.user.findFirst({
+    where: {
+      email,
+      deletedAt: null,
+    },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      status: true,
+    },
+  });
+}; 
+
+export const createPasswordResetToken = async ({
+  userId,
+  tokenHash,
+  expiresAt,
+}: CreatePasswordResetTokenInput) => {
+  return prisma.$transaction(async (tx) => {
+    const now = new Date();
+
+    // Invalidate previous unused reset tokens.
+    await tx.passwordResetToken.updateMany({
+      where: {
+        userId,
+        usedAt: null,
+      },
+      data: {
+        usedAt: now,
+      },
+    });
+
+    return tx.passwordResetToken.create({
+      data: {
+        userId,
+        tokenHash,
+        expiresAt,
+      },
+    });
+  });
+};
+
+// interface CompletePasswordResetInput {
+//   tokenHash: string;
+//   passwordHash: string;
+// }
+
+export const completePasswordReset = async ({
+  tokenHash,
+  passwordHash,
+}: CompletePasswordResetInput): Promise<boolean> => {
+  return prisma.$transaction(async (tx) => {
+    const now = new Date();
+
+    const resetRecord = await tx.passwordResetToken.findFirst({
+      where: {
+        tokenHash,
+        usedAt: null,
+        expiresAt: {
+          gt: now,
+        },
+      },
+      select: {
+        id: true,
+        userId: true,
+        user: {
+          select: {
+            status: true,
+            deletedAt: true,
+          },
+        },
+      },
+    });
+
+    if (
+      !resetRecord ||
+      resetRecord.user.status !== "ACTIVE" ||
+      resetRecord.user.deletedAt !== null
+    ) {
+      return false;
+    }
+
+    // Conditional update prevents using the same token twice.
+    const consumed = await tx.passwordResetToken.updateMany({
+      where: {
+        id: resetRecord.id,
+        tokenHash,
+        usedAt: null,
+        expiresAt: {
+          gt: now,
+        },
+      },
+      data: {
+        usedAt: now,
+      },
+    });
+
+    if (consumed.count !== 1) {
+      return false;
+    }
+
+    await tx.user.update({
+      where: {
+        id: resetRecord.userId,
+      },
+      data: {
+        passwordHash,
+        mustChangePassword: false,
+      },
+    });
+
+    // Revoke all active refresh sessions.
+    await tx.refreshToken.updateMany({
+      where: {
+        userId: resetRecord.userId,
+        revokedAt: null,
+      },
+      data: {
+        revokedAt: now,
+      },
+    });
+
+    // Invalidate any other outstanding reset links.
+    await tx.passwordResetToken.updateMany({
+      where: {
+        userId: resetRecord.userId,
+        usedAt: null,
+      },
+      data: {
+        usedAt: now,
+      },
+    });
+
+    return true;
+  });
+};
+
+
+// logout 
+
+
+export const revokeRefreshSession = async (
+  sessionId: string,
+  userId: string
+): Promise<void> => {
+  await prisma.refreshToken.updateMany({
+    where: {
+      id: sessionId,
+      userId,
+      revokedAt: null,
+    },
+    data: {
+      revokedAt: new Date(),
+    },
+  });
+};
+
+
+//logout all
+
+export const revokeAllRefreshSessions = async (
+  userId: string
+): Promise<number> => {
+  const result = await prisma.refreshToken.updateMany({
+    where: {
+      userId,
+      revokedAt: null,
+    },
+    data: {
+      revokedAt: new Date(),
+    },
+  });
+
+  return result.count;
+};
+
+
+// getting & remove the active divice
+
+
+export const findActiveRefreshSessions = async (userId: string) => {
+  const now = new Date();
+
+  return prisma.refreshToken.findMany({
+    where: {
+      userId,
+      revokedAt: null,
+      expiresAt: {
+        gt: now,
+      },
+    },
+    select: {
+      id: true,
+      userAgent: true,
+      ipAddress: true,
+      createdAt: true,
+      expiresAt: true,
+    },
+    orderBy: {
+      createdAt: "desc",
+    },
+  });
+};
+
+export const revokeUserRefreshSession = async (
+  sessionId: string,
+  userId: string
+): Promise<boolean> => {
+  const result = await prisma.refreshToken.updateMany({
+    where: {
+      id: sessionId,
+      userId,
+      revokedAt: null,
+      expiresAt: {
+        gt: new Date(),
+      },
+    },
+    data: {
+      revokedAt: new Date(),
     },
   });
 

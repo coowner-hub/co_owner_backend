@@ -49,3 +49,43 @@ export const changePasswordSchema = z
       path: ["confirmPassword"],
     }
   );
+
+
+
+export const forgotPasswordSchema = z.object({
+  email: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .email("Please provide a valid email address")
+    .max(255),
+});
+
+export const resetPasswordSchema = z
+  .object({
+    token: z.string().min(1, "Reset token is required"),
+
+    newPassword: z
+      .string()
+      .min(8, "Password must contain at least 8 characters")
+      .max(128, "Password cannot exceed 128 characters")
+      .regex(/[A-Z]/, "Password must contain an uppercase letter")
+      .regex(/[a-z]/, "Password must contain a lowercase letter")
+      .regex(/[0-9]/, "Password must contain a number")
+      .regex(/[^A-Za-z0-9]/, "Password must contain a special character"),
+
+    confirmPassword: z.string().min(1, "Please confirm your password"),
+  })
+  .refine(
+    (data) => data.newPassword === data.confirmPassword,
+    {
+      message: "New password and confirm password do not match",
+      path: ["confirmPassword"],
+    }
+  );
+
+  // remove device session
+
+export const sessionRemoveSchema = z.object({
+  sessionId: z.string().min(1, "Session ID is required"),
+});

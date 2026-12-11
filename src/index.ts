@@ -10,6 +10,8 @@ import { connectDatabase ,disconnectDatabase } from "./config/db.js";
 
 import authRouter from "./routes/auth.routes.js"
 import healthRouter from "./routes/health.routes.js";
+import adminRouter from "./routes/super-admin.admin.routes.js";
+import paymentRouter from "./routes/payment.routes.js";
 
 // connectDatabase()
 const app = express();
@@ -36,7 +38,13 @@ app.use("/api/v1/health", healthRouter);
 
 app.use("/api/v1/auth", authRouter);
 
-// app.use("/api/v1/users", userRoutes);
+//admin creation 
+app.use("/api/v1/super-admin/admins", adminRouter);
+
+//payments 
+app.use("/api/v1/super-admin/payments", paymentRouter);
+
+
 
 // Handle unknown routes
 app.use(notFoundMiddleware);
@@ -82,9 +90,3 @@ const startServer = async (): Promise<void> => {
 };
 
 void startServer();
-
-// const PORT = envConfig.PORT;
-// app.listen(PORT , ()=>{
-//     console.log(`server start at http://localhost:${PORT}`)
-//     logger.info(`server start at http://localhost:${PORT}`)
-// })

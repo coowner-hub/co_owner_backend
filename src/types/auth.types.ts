@@ -23,3 +23,22 @@ export interface ChangePasswordInput {
 export interface RefreshTokenInput {
   refreshToken: string;
 }
+
+// password reset 
+
+export interface CreatePasswordResetTokenInput {
+  userId: string;
+  tokenHash: string;
+  expiresAt: Date;
+}
+
+export interface CompletePasswordResetInput {
+  tokenHash: string;
+  passwordHash: string;
+}
+
+export interface SendPasswordResetEmailInput {
+  email: string;
+  name: string;
+  resetToken: string;
+}

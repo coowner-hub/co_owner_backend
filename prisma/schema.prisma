@@ -172,6 +172,17 @@ enum ExpenseCategory {
   OTHER
 }
 
+enum BusinessType {
+  SALON
+  SPA
+  NAIL_STUDIO
+  LAUNDRY
+  DRY_CLEANING
+  BARBERSHOP
+  OTHER
+}
+
+
 // ----------------------------------------------------------------------------
 // AUTH / USERS
 // ----------------------------------------------------------------------------
@@ -213,6 +224,8 @@ model User {
   taxChangeRequests    TaxChangeRequest[]    @relation("TaxRequester")       // admin
   reviewedTaxRequests  TaxChangeRequest[]    @relation("TaxReviewer")        // super admin
   auditLogs            AuditLog[]
+  passwordResetTokens PasswordResetToken[]
+  verifiedPayments SubscriptionPayment[] @relation("PaymentVerifier")
 
   @@index([role, status])
 }
@@ -221,6 +234,7 @@ model AdminProfile {
   id           String   @id @default(cuid())
   userId       String   @unique
   user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  businessType BusinessType @default(SALON)
   businessName String   // saloon brand name
   gstin        String?
   panNumber    String?
@@ -321,6 +335,11 @@ model SubscriptionPayment {
   paidAt    DateTime?
   createdAt DateTime  @default(now())
   updatedAt DateTime  @updatedAt
+
+  verifiedById String?
+  verifiedAt   DateTime?
+
+  verifiedBy User? @relation("PaymentVerifier",fields: [verifiedById],references: [id])
 
   @@index([subscriptionId])
   @@index([status])
@@ -781,4 +800,20 @@ model AuditLog {
   @@index([actorId, createdAt])
   @@index([branchId, createdAt])
   @@index([entity, entityId])
+}
+
+// 2nd migration for reset password
+
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+  @@index([expiresAt])
 }

@@ -22,6 +22,13 @@ const envConfig = {
 
   JWT_ACCESS_SECRET: requiredEnv("JWT_ACCESS_SECRET"),
   JWT_REFRESH_SECRET: requiredEnv("JWT_REFRESH_SECRET"),
+
+  SMTP_HOST: requiredEnv("SMTP_HOST"),
+  SMTP_PORT: Number(requiredEnv("SMTP_PORT")),
+  SMTP_USER: requiredEnv("SMTP_USER"),
+  SMTP_PASS: requiredEnv("SMTP_PASS"),
+  MAIL_FROM: requiredEnv("MAIL_FROM"),
+  FRONTEND_URL: requiredEnv("FRONTEND_URL"),
 };
 
 export default envConfig;

@@ -9,7 +9,7 @@ type ValidationSchemas = {
   query?: ZodSchema;
 };
 
-const validate = (schemas: ValidationSchemas): RequestHandler => {
+const validate = (schemas:  ValidationSchemas): RequestHandler => {
   return (req: Request, _res: Response, next: NextFunction): void => {
     try {
       if (schemas.body) {

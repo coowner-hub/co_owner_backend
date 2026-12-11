@@ -4,6 +4,7 @@ export interface CreateAdminInput {
   email: string;
   phone: string;
   passwordHash: string;
+  businessType: "SALON" | "SPA" | "NAIL_STUDIO" | "LAUNDRY" | "DRY_CLEANING" | "BARBERSHOP" | "OTHER" ;
 
   businessName: string;
   gstin?: string;

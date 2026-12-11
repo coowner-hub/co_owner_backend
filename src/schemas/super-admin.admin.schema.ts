@@ -23,7 +23,16 @@ export const createAdminSchema = z.object({
     .regex(/[a-z]/, "Password must contain a lowercase letter")
     .regex(/[0-9]/, "Password must contain a number")
     .regex(/[^A-Za-z0-9]/, "Password must contain a special character"),
-  
+
+  businessType: z.enum([
+    "SALON",
+    "SPA",
+    "NAIL_STUDIO",
+    "LAUNDRY",
+    "DRY_CLEANING",
+    "BARBERSHOP",
+    "OTHER",
+  ]),
 
   // Business profile
   businessName: z.string().trim().min(2).max(150),
@@ -69,3 +78,5 @@ export const createAdminSchema = z.object({
 });
 
 export type CreateAdminBody = z.infer<typeof createAdminSchema>;
+
+

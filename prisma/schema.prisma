@@ -368,7 +368,7 @@ model Branch {
   gstin        String?
   timezone     String       @default("Asia/Kolkata")
   openingHours Json?        // { "mon": {"open":"09:00","close":"21:00"}, ... }
-  status       BranchStatus @default(ACTIVE)
+  status       BranchStatus @default(INACTIVE)
 
   // ONE manager per branch, and a manager can manage only ONE branch
   managerId String? @unique

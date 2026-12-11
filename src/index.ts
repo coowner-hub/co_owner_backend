@@ -12,6 +12,7 @@ import authRouter from "./routes/auth.routes.js"
 import healthRouter from "./routes/health.routes.js";
 import adminRouter from "./routes/super-admin.admin.routes.js";
 import paymentRouter from "./routes/payment.routes.js";
+import businessTypeRouter from "./routes/business-type.routes.js";
 
 // connectDatabase()
 const app = express();
@@ -38,11 +39,15 @@ app.use("/api/v1/health", healthRouter);
 
 app.use("/api/v1/auth", authRouter);
 
-//admin creation 
+//TODO : admin creation 
 app.use("/api/v1/super-admin/admins", adminRouter);
 
-//payments 
+//TODO : payments 
 app.use("/api/v1/super-admin/payments", paymentRouter);
+
+// TODO : geting available business types 
+
+app.use("/api/v1/super-admin/business-types", businessTypeRouter);
 
 
 

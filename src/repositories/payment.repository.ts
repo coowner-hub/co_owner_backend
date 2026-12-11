@@ -141,6 +141,16 @@ export const verifyPayment = async (
       },
     });
 
+    // Activate the branch after successful payment verification
+    await tx.branch.update({
+      where: {
+        id: subscription.branchId,
+      },
+      data: {
+        status: "ACTIVE",
+      },
+    });
+
     return {
       payment: updatedPayment,
       subscription: updatedSubscription,

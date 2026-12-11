@@ -58,9 +58,10 @@ export const createAdminWithBranch = async (
     });
 
     // 3. Create business profile
-    await tx.adminProfile.create({
+    const adminprofile = await tx.adminProfile.create({
       data: {
         userId: admin.id,
+        businessType :input.businessType,
         businessName: input.businessName,
         gstin: input.gstin,
       },
@@ -79,7 +80,7 @@ export const createAdminWithBranch = async (
         pincode: input.pincode,
         phone: input.branchPhone,
         gstin: input.branchGstin,
-        status: "ACTIVE",
+        status: "INACTIVE",
       },
     });
 
@@ -136,6 +137,7 @@ export const createAdminWithBranch = async (
 
     return {
       admin,
+      adminprofile,
       branch,
       subscription,
       payment,

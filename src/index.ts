@@ -14,11 +14,36 @@ import adminRouter from "./routes/super-admin.admin.routes.js";
 import paymentRouter from "./routes/payment.routes.js";
 import businessTypeRouter from "./routes/business-type.routes.js";
 
+import cors, { type CorsOptions } from "cors";
+
 // connectDatabase()
 const app = express();
 
-// logger rigister 
+const corsOptions: CorsOptions = {
+  origin: [
+    "http://localhost:4200",
+    "https://your-frontend-domain.com",
+  ],
 
+  methods: [
+    "GET",
+    "POST",
+    "PUT",
+    "PATCH",
+    "DELETE",
+    "OPTIONS",
+  ],
+
+  allowedHeaders: [
+    "Content-Type",
+    "Authorization",
+  ],
+
+  credentials: true,
+};
+
+// logger rigister 
+app.use(cors(corsOptions))
 app.use(requestLogger)
 
 //middlewares 

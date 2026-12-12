@@ -10,7 +10,7 @@ export const sendPasswordResetEmail = async ({
   resetToken,
 }: SendPasswordResetEmailInput): Promise<void> => {
   const resetUrl = new URL(
-    "/reset-password",
+    "/auth/reset-password",
     envConfig.FRONTEND_URL
   );
 

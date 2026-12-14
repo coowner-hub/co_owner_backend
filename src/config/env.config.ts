@@ -29,6 +29,8 @@ const envConfig = {
   SMTP_PASS: requiredEnv("SMTP_PASS"),
   MAIL_FROM: requiredEnv("MAIL_FROM"),
   FRONTEND_URL: requiredEnv("FRONTEND_URL"),
+  CLIENT_URL: requiredEnv("CLIENT_URL"),
+  PRODUCTION_CLIENT_URL: requiredEnv("PRODUCTION_CLIENT_URL"),
 };
 
 export default envConfig;

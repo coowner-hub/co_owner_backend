@@ -13,37 +13,15 @@ import healthRouter from "./routes/health.routes.js";
 import adminRouter from "./routes/super-admin.admin.routes.js";
 import paymentRouter from "./routes/payment.routes.js";
 import businessTypeRouter from "./routes/business-type.routes.js";
+import corsConfig from "./config/cors.config.js";
 
-import cors, { type CorsOptions } from "cors";
 
 // connectDatabase()
 const app = express();
 
-const corsOptions: CorsOptions = {
-  origin: [
-    "http://localhost:4200",
-    "https://your-frontend-domain.com",
-  ],
-
-  methods: [
-    "GET",
-    "POST",
-    "PUT",
-    "PATCH",
-    "DELETE",
-    "OPTIONS",
-  ],
-
-  allowedHeaders: [
-    "Content-Type",
-    "Authorization",
-  ],
-
-  credentials: true,
-};
 
 // logger rigister 
-app.use(cors(corsOptions))
+app.use(corsConfig)
 app.use(requestLogger)
 
 //middlewares 

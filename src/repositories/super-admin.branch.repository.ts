@@ -1,7 +1,8 @@
 import prisma from "../config/db.js";
 import NotFoundError from "../utils/errors/not-found-error.js";
-import type { CreateBranchInput } from "../types/super-admin.branch.types.js";
+import type { CreateBranchInput, UpdateBranchInput } from "../types/super-admin.branch.types.js";
 import { UserRole } from "../constants/roles.js";
+import ConflictError from "../utils/errors/conflict-error.js";
 
 const addMonths = (date: Date, months: number): Date => {
   const result = new Date(date);
@@ -232,4 +233,194 @@ export const getBranchesByAdmin = async (adminId: string) => {
     totalBranches: branches.length,
     branches,
   };
+};
+
+// Todo : get branch details 
+export const getBranchById = async (branchId: string) => {
+  const branch = await prisma.branch.findFirst({
+    where: {
+      id: branchId,
+      deletedAt: null,
+    },
+    include: {
+      admin: {
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          phone: true,
+          status: true,
+        },
+      },
+      manager: {
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          phone: true,
+          status: true,
+        },
+      },
+      subscriptions: {
+        orderBy: {
+          createdAt: "desc",
+        },
+        take: 1,
+        include: {
+          plan: true,
+          payments: {
+            orderBy: {
+              createdAt: "desc",
+            },
+          },
+        },
+      },
+      _count: {
+        select: {
+          employees: true,
+          services: true,
+          products: true,
+          appointments: true,
+          sales: true,
+        },
+      },
+    },
+  });
+
+  if (!branch) {
+    throw new NotFoundError("Branch not found");
+  }
+
+  return branch;
+};
+
+// todo : update branch details 
+
+
+
+export const updateBranchDetails = async (
+  branchId: string,
+  input: UpdateBranchInput
+) => {
+  const branch = await prisma.branch.findFirst({
+    where: {
+      id: branchId,
+      deletedAt: null,
+    },
+    select: {
+      id: true,
+    },
+  });
+
+  if (!branch) {
+    throw new NotFoundError("Branch not found");
+  }
+
+  return prisma.branch.update({
+    where: {
+      id: branchId,
+    },
+    data: {
+      ...(input.branchName !== undefined && {
+        name: input.branchName,
+      }),
+
+      ...(input.branchCode !== undefined && {
+        code: input.branchCode,
+      }),
+
+      ...(input.addressLine !== undefined && {
+        addressLine: input.addressLine,
+      }),
+
+      ...(input.area !== undefined && {
+        area: input.area,
+      }),
+
+      ...(input.city !== undefined && {
+        city: input.city,
+      }),
+
+      ...(input.state !== undefined && {
+        state: input.state,
+      }),
+
+      ...(input.pincode !== undefined && {
+        pincode: input.pincode,
+      }),
+
+      ...(input.country !== undefined && {
+        country: input.country,
+      }),
+
+      ...(input.branchPhone !== undefined && {
+        phone: input.branchPhone,
+      }),
+
+      ...(input.email !== undefined && {
+        email: input.email,
+      }),
+
+      ...(input.branchGstin !== undefined && {
+        gstin: input.branchGstin,
+      }),
+
+      ...(input.latitude !== undefined && {
+        latitude: input.latitude,
+      }),
+
+      ...(input.longitude !== undefined && {
+        longitude: input.longitude,
+      }),
+
+      ...(input.timezone !== undefined && {
+        timezone: input.timezone,
+      }),
+    },
+  });
+};
+
+// Todo : update branch status to suspend or active 
+
+export const updateBranchStatus = async (
+  branchId: string,
+  status: "ACTIVE" | "SUSPENDED"
+) => {
+  const branch = await prisma.branch.findFirst({
+    where: {
+      id: branchId,
+      deletedAt: null,
+    },
+    select: {
+      id: true,
+      status: true,
+    },
+  });
+
+  if (!branch) {
+    throw new NotFoundError("Branch not found");
+  }
+
+  if (branch.status === status) {
+    throw new ConflictError(
+      `Branch is already ${status.toLowerCase()}`
+    );
+  }
+
+  return prisma.branch.update({
+    where: {
+      id: branch.id,
+    },
+    data: {
+      status,
+    },
+    select: {
+      id: true,
+      adminId: true,
+      name: true,
+      code: true,
+      status: true,
+      updatedAt: true,
+    },
+  });
 };

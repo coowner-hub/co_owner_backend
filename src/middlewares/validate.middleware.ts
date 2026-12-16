@@ -21,7 +21,14 @@ const validate = (schemas:  ValidationSchemas): RequestHandler => {
       }
 
       if (schemas.query) {
-        schemas.query.parse(req.query);
+        // req.query is a getter with no setter, so the parsed value
+        // has to be stored as an own property.
+        Object.defineProperty(req, "query", {
+          configurable: true,
+          enumerable: true,
+          writable: true,
+          value: schemas.query.parse(req.query),
+        });
       }
 
       next();

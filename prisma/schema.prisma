@@ -195,6 +195,7 @@ model User {
   passwordHash       String
   role               Role
   status             UserStatus @default(ACTIVE)
+  statusReason       String?
   mustChangePassword Boolean    @default(true) // force change after first login
   lastLoginAt        DateTime?
   createdAt          DateTime   @default(now())

@@ -14,6 +14,7 @@ import adminRouter from "./routes/super-admin.admin.routes.js";
 import paymentRouter from "./routes/payment.routes.js";
 import businessTypeRouter from "./routes/business-type.routes.js";
 import corsConfig from "./config/cors.config.js";
+import HttpStatus from "./constants/http-status.js";
 
 
 // connectDatabase()
@@ -30,10 +31,17 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
 app.get("/",(_req : Request,res :Response)=>{
-    res.status(200).json({
-        success : true,
-        message : "Api Working !"
-    })
+    res.status(HttpStatus.OK).json({
+        success: true,
+        message: "Welcome to the API!",
+        data: {
+            name: "ko owner",
+            version: "1.0.0",
+            status: "Running",
+            environment: process.env.NODE_ENV || "development",
+        },
+        timestamp: new Date().toISOString(),
+    });
 })
 
 // Routes

@@ -32,3 +32,21 @@ export interface CreateBranchInput {
   taxPercentage?: number;
   taxInclusive: boolean;
 }
+
+
+export type UpdateBranchInput = {
+  branchName?: string;
+  branchCode?: string;
+  addressLine?: string | null;
+  area?: string | null;
+  city?: string | null;
+  state?: string | null;
+  pincode?: string | null;
+  country?: string;
+  branchPhone?: string | null;
+  email?: string | null;
+  branchGstin?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  timezone?: string;
+};

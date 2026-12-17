@@ -2,8 +2,8 @@
 import { Router } from "express";
 
 import { authenticate, requirePasswordChangeComplete } from "../middlewares/auth.middleware.js";
-import { authorizeRoles } from "../middlewares/authorize-roles.middleware.js";
-import { UserRole } from "../constants/roles.js";
+import { requirePermission } from "../middlewares/require-permission.middleware.js";
+import { PermissionArea, PermissionLevel } from "../constants/permissions.js";
 
 import  validate  from "../middlewares/validate.middleware.js";
 import { adminStatusReasonSchema, createAdminSchema, getTenantsQuerySchema, updateAdminSchema } from "../schemas/super-admin.admin.schema.js";
@@ -11,41 +11,47 @@ import { activateAdminController, createAdminController, getTenantsController, s
 import { adminIdParamSchema, branchIdParamSchema, createBranchSchema, updateBranchSchema } from "../schemas/super-admin.branch.schema.js";
 import { activateBranchController, createBranchController, getAdminBranchesController, getBranchDetailsController, suspendBranchController, updateBranchController } from "../controllers/super-admin.branch.controller.js";
 
+// NOTE: these URLs are used by the frontend, so they are kept as they are.
+// The "/:branchId" routes are registered before the "/:adminId" routes with the
+// same shape, so PATCH "/:adminId", "/:adminId/suspend" and "/:adminId/activate"
+// are never reached. New tenant routes live under /api/v1/super-admin/tenants.
 const adminRouter = Router();
+
+const canView = requirePermission(PermissionArea.TENANTS, PermissionLevel.VIEW);
+const canEdit = requirePermission(PermissionArea.TENANTS, PermissionLevel.EDIT);
+const canManage = requirePermission(PermissionArea.TENANTS, PermissionLevel.FULL);
 
 adminRouter.use(
   authenticate,
   requirePasswordChangeComplete,
-  authorizeRoles(UserRole.SUPER_ADMIN)
+  canView
 );
 
-// TODO : create admins (tenants)
-
+// create admins (tenants)
 adminRouter.post(
   "/",
+  canEdit,
   validate({ body: createAdminSchema }),
   createAdminController
 );
 
-//TODO : get all tenants
+// get all tenants
 adminRouter.get(
   "/",
   validate({ query: getTenantsQuerySchema }),
   getTenantsController
 );
 
-// TODO : create branch
+// create branch
 adminRouter.post(
   "/:adminId/branches",
+  canEdit,
   validate({
     params: adminIdParamSchema,
     body: createBranchSchema,
   }),
   createBranchController
 );
-
-// TODO : Branch related api's 
-
 
 // GET branch details
 adminRouter.get(
@@ -59,6 +65,7 @@ adminRouter.get(
 // PATCH branch details
 adminRouter.patch(
   "/:branchId",
+  canEdit,
   validate({
     params: branchIdParamSchema,
     body: updateBranchSchema,
@@ -69,6 +76,7 @@ adminRouter.patch(
 // Suspend branch
 adminRouter.patch(
   "/:branchId/suspend",
+  canManage,
   validate({
     params: branchIdParamSchema,
   }),
@@ -78,23 +86,24 @@ adminRouter.patch(
 // Activate branch
 adminRouter.patch(
   "/:branchId/activate",
+  canManage,
   validate({
     params: branchIdParamSchema,
   }),
   activateBranchController
 );
 
-
-// TODO : get admin branches 
+// get admin branches
 adminRouter.get(
   "/:adminId/branches",
   validate({ params: adminIdParamSchema }),
   getAdminBranchesController
 );
 
-// TODO : update admin details 
+// update admin details (unreachable, see note above)
 adminRouter.patch(
   "/:adminId",
+  canEdit,
   validate({
     params: adminIdParamSchema,
     body: updateAdminSchema,
@@ -102,15 +111,10 @@ adminRouter.patch(
   updateAdminController
 );
 
-
-
-
-
-
-//TODO :  Suspend ADMIN
-
+// Suspend ADMIN (unreachable, see note above)
 adminRouter.patch(
   "/:adminId/suspend",
+  canManage,
   validate({
     params: adminIdParamSchema,
     body: adminStatusReasonSchema,
@@ -118,9 +122,10 @@ adminRouter.patch(
   suspendAdminController
 );
 
-// TODO : Activate ADMIN
+// Activate ADMIN (unreachable, see note above)
 adminRouter.patch(
   "/:adminId/activate",
+  canManage,
   validate({
     params: adminIdParamSchema,
     body: adminStatusReasonSchema,

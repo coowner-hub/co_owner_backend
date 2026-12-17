@@ -7,34 +7,22 @@ import type { BusinessType } from "../../generated/prisma/client.js";
 import { UpdateAdminBody } from "../schemas/super-admin.admin.schema.js";
 import ConflictError from "../utils/errors/conflict-error.js";
 
-const addMonths = (date: Date, months: number): Date => {
-  const result = new Date(date);
-  result.setMonth(result.getMonth() + months);
-  return result;
-};
+import {
+  branchStatusFor,
+  createSubscriptionForBranch,
+  planSummary,
+  resolveSubscriptionTerms,
+} from "./subscription.repository.js";
 
 export const createAdminWithBranch = async (
   input: CreateAdminInput
 ) => {
   return prisma.$transaction(async (tx) => {
-    // 1. Find an active plan
-    const plan = await tx.plan.findFirst({
-      where: {
-        code: input.planCode,
-        isActive: true,
-      },
-    });
-
-    if (!plan) {
-      throw new NotFoundError("Active subscription plan not found");
-    }
+    // 1. Work out the subscription: free trial, free plan, or paid plan.
+    // A brand-new tenant has never used a trial (adminId = null).
+    const terms = await resolveSubscriptionTerms(tx, input, null);
 
     const now = new Date();
-
-    // Pending subscriptions are activated later.
-    // Their dates will be reset when payment is confirmed.
-    const startsAt = now;
-    const endsAt = addMonths(now, plan.durationMonths);
 
     // 2. Create admin user
     const admin = await tx.user.create({
@@ -83,43 +71,19 @@ export const createAdminWithBranch = async (
         pincode: input.pincode,
         phone: input.branchPhone,
         gstin: input.branchGstin,
-        status: "INACTIVE",
+        // Usable now for a trial, free plan or paid plan; otherwise
+        // activated when the pending payment is verified.
+        status: branchStatusFor(terms),
       },
     });
 
-    // 5. Create subscription
-    const subscription = await tx.subscription.create({
-      data: {
-        branchId: branch.id,
-        planId: plan.id,
-        status:
-          input.paymentStatus === "SUCCESS"
-            ? "ACTIVE"
-            : "PENDING",
-        startsAt,
-        endsAt,
-        pricePaid: plan.price,
-        maxEmployees: plan.maxEmployees,
-        createdById: input.createdById,
-      },
-    });
-
-    // 6. Create payment record
-    const payment = await tx.subscriptionPayment.create({
-      data: {
-        subscriptionId: subscription.id,
-        amount: plan.price,
-        currency: plan.currency,
-        method: input.paymentMethod,
-        status: input.paymentStatus,
-        referenceNo: input.referenceNo,
-        recordedById: input.createdById,
-        paidAt:
-          input.paymentStatus === "SUCCESS"
-            ? now
-            : null,
-      },
-    });
+    // 5-6. Create subscription, and the payment record for a paid plan
+    const { subscription, payment } = await createSubscriptionForBranch(
+      tx,
+      branch.id,
+      terms,
+      input.createdById
+    );
 
     // 7. Create branch tax only when supplied
     let branchTax = null;
@@ -145,14 +109,7 @@ export const createAdminWithBranch = async (
       subscription,
       payment,
       branchTax,
-      plan: {
-        name: plan.name,
-        code: plan.code,
-        durationMonths: plan.durationMonths,
-        maxEmployees: plan.maxEmployees,
-        price: plan.price,
-        currency: plan.currency,
-      },
+      plan: planSummary(terms),
     };
   });
 };

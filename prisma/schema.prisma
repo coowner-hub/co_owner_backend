@@ -41,6 +41,15 @@ enum Role {
   EMPLOYEE
 }
 
+// Permission level of a platform staff member (users with role = SUPER_ADMIN).
+// The permission matrix per role lives in src/constants/permissions.ts.
+enum PlatformRole {
+  SUPER_ADMIN // full access, manages staff
+  FINANCE
+  SUPPORT
+  READ_ONLY
+}
+
 enum UserStatus {
   ACTIVE
   SUSPENDED
@@ -55,6 +64,7 @@ enum BranchStatus {
 
 enum SubscriptionStatus {
   PENDING   // created, payment not confirmed
+  TRIAL     // free trial, ends at endsAt
   ACTIVE
   EXPIRED
   CANCELLED
@@ -198,6 +208,8 @@ model User {
   statusReason       String?
   mustChangePassword Boolean    @default(true) // force change after first login
   lastLoginAt        DateTime?
+  lastActiveAt       DateTime?
+  platformRole       PlatformRole? // only for platform staff (role = SUPER_ADMIN)
   createdAt          DateTime   @default(now())
   updatedAt          DateTime   @updatedAt
   deletedAt          DateTime?
@@ -224,7 +236,8 @@ model User {
   setBranchTaxes       BranchTax[]           @relation("TaxSetter")          // super admin only
   taxChangeRequests    TaxChangeRequest[]    @relation("TaxRequester")       // admin
   reviewedTaxRequests  TaxChangeRequest[]    @relation("TaxReviewer")        // super admin
-  auditLogs            AuditLog[]
+  auditLogs            AuditLog[]           @relation("AuditActor")
+  tenantAuditLogs      AuditLog[]           @relation("AuditTenant") // role = ADMIN
   passwordResetTokens PasswordResetToken[]
   verifiedPayments SubscriptionPayment[] @relation("PaymentVerifier")
 
@@ -265,21 +278,48 @@ model RefreshToken {
 // SUBSCRIPTIONS (per branch)
 // ----------------------------------------------------------------------------
 
+enum BillingCycle {
+  MONTHLY
+  YEARLY
+  TRIAL // free trial, length from TrialSettings
+}
+
+// A plan the super admin creates and edits (Starter, Growth, Scale ...).
+// Every branch takes its own subscription to a plan, billed monthly or yearly.
+// Limits: null means unlimited.
 model Plan {
-  id             String   @id @default(cuid())
-  name           String   // "1 Month", "3 Months", "1 Year"
-  code           String   @unique // MONTHLY_1, MONTHLY_3, YEARLY_1
-  durationMonths Int      // 1, 3, 12
-  price          Decimal  @db.Decimal(10, 2)
-  currency       String   @default("INR")
-  maxEmployees   Int      @default(10)
-  description    String?
-  features       Json?    // feature flags, e.g. { "inventory": true, "reports": true }
-  isActive       Boolean  @default(true)
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  id                  String   @id @default(cuid())
+  name                String   // "Starter"
+  code                String   @unique // "STARTER", fixed after creation
+  description         String?
+  monthlyPrice        Decimal  @db.Decimal(10, 2)
+  yearlyPrice         Decimal? @db.Decimal(10, 2) // null = yearly billing not offered
+  currency            String   @default("INR")
+  maxStaffSeats       Int?     // users per branch (manager + employees)
+  maxBillsPerMonth    Int?
+  maxMessagesPerMonth Int?     // WhatsApp messages
+  storageLimitMb      Int?
+  highlights          String[] @default([]) // bullet lines shown on the plan card
+  features            Json?    // feature flags, e.g. { "inventory": true, "reports": true }
+  isPopular           Boolean  @default(false) // "Most popular" badge, at most one plan
+  sortOrder           Int      @default(0)
+  isActive            Boolean  @default(true) // false = archived: no new subscriptions
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
 
   subscriptions Subscription[]
+  trialSettings TrialSettings[]
+}
+
+// Free-trial settings, decided by the super admin. Single row (id = 1).
+// A tenant gets at most one trial, on one branch.
+model TrialSettings {
+  id        Int      @id @default(1)
+  isEnabled Boolean  @default(false)
+  trialDays Int      @default(15)
+  planId    String?  // plan the trial runs on
+  plan      Plan?    @relation(fields: [planId], references: [id])
+  updatedAt DateTime @updatedAt
 }
 
 model Subscription {
@@ -289,11 +329,19 @@ model Subscription {
   planId      String
   plan        Plan               @relation(fields: [planId], references: [id])
   status      SubscriptionStatus @default(PENDING)
+  billingCycle BillingCycle      @default(MONTHLY)
   startsAt    DateTime
   endsAt      DateTime
   autoRenew   Boolean            @default(false)
-  pricePaid   Decimal            @db.Decimal(10, 2) // snapshot of price at purchase
-  maxEmployees Int               // snapshot of plan limit at purchase
+  pricePaid   Decimal            @db.Decimal(10, 2) // snapshot of price per cycle at purchase (0 for trial)
+
+  // Snapshot of plan limits at purchase, so later plan edits do not change
+  // what an existing customer bought. null = unlimited.
+  maxStaffSeats       Int?
+  maxBillsPerMonth    Int?
+  maxMessagesPerMonth Int?
+  storageLimitMb      Int?
+
   cancelledAt DateTime?
   cancelReason String?
   createdById String
@@ -788,18 +836,29 @@ model TaxChangeRequest {
 model AuditLog {
   id         String   @id @default(cuid())
   actorId    String?
-  actor      User?    @relation(fields: [actorId], references: [id])
+  actor      User?    @relation("AuditActor", fields: [actorId], references: [id])
+  // tenant (admin user) the action relates to, for filtering by tenant
+  adminId    String?
+  admin      User?    @relation("AuditTenant", fields: [adminId], references: [id])
   branchId   String?
   branch     Branch?  @relation(fields: [branchId], references: [id])
-  action     String   // CREATE_MANAGER, SUBSCRIPTION_ACTIVATED, SALE_VOIDED ...
+  action     String   // see AuditAction in src/constants/audit-actions.ts
   entity     String   // table name
   entityId   String?
+  targetLabel String? // human readable target, e.g. "Glow Salon"
+  summary    String?  // human readable change, e.g. "Free to Starter"
+  changes    Json?    // { field: { from, to } }
   metadata   Json?
   ipAddress  String?
+  userAgent  String?
   createdAt  DateTime @default(now())
 
+  // Audit logs are append-only: never update or delete them.
   @@index([actorId, createdAt])
+  @@index([adminId, createdAt])
   @@index([branchId, createdAt])
+  @@index([action, createdAt])
+  @@index([createdAt])
   @@index([entity, entityId])
 }
 

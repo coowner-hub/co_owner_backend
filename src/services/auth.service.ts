@@ -11,6 +11,7 @@ import {
   verifyRefreshToken,
 } from "../utils/jwt.js";
 import { UserRole } from "../constants/roles.js";
+import { getPermissions } from "../constants/permissions.js";
 import {
   findUserByEmail,
   createRefreshSession,
@@ -114,6 +115,8 @@ export const superAdminLogin = async ({
       name: user.name,
       email: user.email,
       role: user.role,
+      platformRole: user.platformRole,
+      permissions: getPermissions(user.platformRole),
       status: user.status,
       mustChangePassword: user.mustChangePassword,
     },

@@ -1,4 +1,5 @@
 import { nullable, z } from "zod";
+import { checkSubscriptionChoice, subscriptionChoiceShape } from "./subscription.schema.js";
 
 export const adminIdParamSchema = z.object({
   adminId: z.string().min(1, "Admin ID is required"),
@@ -17,25 +18,12 @@ export const createBranchSchema = z.object({
   branchPhone: z.string().trim().optional(),
   branchGstin: z.string().trim().nullable().optional(),
 
-  planCode: z.string().trim().min(1),
-
-  paymentMethod: z.enum([
-    "CASH",
-    "UPI",
-    "BANK_TRANSFER",
-    "CHEQUE",
-    "RAZORPAY",
-    "STRIPE",
-    "OTHER",
-  ]),
-
-  paymentStatus: z.enum(["PENDING", "SUCCESS"]),
-
-  referenceNo: z.string().trim().nullable().optional(),
+  // Subscription for this branch: free trial (once per tenant) or plan (+ payment)
+  ...subscriptionChoiceShape,
 
   taxPercentage: z.number().min(0).max(100).optional(),
   taxInclusive: z.boolean().default(false),
-});
+}).superRefine(checkSubscriptionChoice);
 
 export type CreateBranchBody = z.infer<typeof createBranchSchema>;
 

@@ -7,6 +7,7 @@ import { changePassword, forgotPassword, getActiveSessions, logoutAllDevices, lo
 import UnauthorizedError from "../utils/errors/unauthorized-error.js";
 import HttpStatus from "../constants/http-status.js";
 import ValidationError from "../utils/errors/validation-error.js";
+import { getPermissions } from "../constants/permissions.js";
 
 const REFRESH_COOKIE_NAME = "co_owner_refresh_token";
 
@@ -137,6 +138,9 @@ export const meController = asyncHandler(
       id: req.user.id,
       email: req.user.email,
       role: req.user.role,
+      platformRole: req.user.platformRole,
+      // Only meaningful for platform staff; every area is NONE for other roles.
+      permissions: getPermissions(req.user.platformRole),
       mustChangePassword: req.user.mustChangePassword,
     };
 

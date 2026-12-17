@@ -12,7 +12,11 @@ import { UserRole } from "../constants/roles.js";
 import ApiError from "../utils/errors/api-error.js";
 import UnauthorizedError from "../utils/errors/unauthorized-error.js";
 import ForbiddenError from "../utils/errors/forbidden-error.js";
-import { findUserForAuthentication, findValidRefreshSession } from "../repositories/auth.repository.js";
+import { findUserForAuthentication, findValidRefreshSession, touchUserLastActive } from "../repositories/auth.repository.js";
+import logger from "../config/logger.js";
+
+// Update lastActiveAt at most once per minute per user.
+const LAST_ACTIVE_UPDATE_INTERVAL_MS = 60 * 1000;
 
 // Authenticate user using access token
 export const authenticate: RequestHandler = async (
@@ -98,10 +102,21 @@ export const authenticate: RequestHandler = async (
       throw new UnauthorizedError("Session expired or revoked. Please log in again");
     }
 
+    if (
+      !user.lastActiveAt ||
+      Date.now() - user.lastActiveAt.getTime() > LAST_ACTIVE_UPDATE_INTERVAL_MS
+    ) {
+      // Not awaited: activity tracking must not slow down or fail the request.
+      touchUserLastActive(user.id).catch((error: unknown) => {
+        logger.warn({ err: error, userId: user.id }, "Failed to update lastActiveAt");
+      });
+    }
+
     req.user = {
       id: user.id,
       email: user.email,
       role: user.role,
+      platformRole: user.platformRole,
       sessionId: session.id,
       mustChangePassword: user.mustChangePassword,
     };

@@ -31,6 +31,12 @@ const envConfig = {
   FRONTEND_URL: requiredEnv("FRONTEND_URL"),
   CLIENT_URL: requiredEnv("CLIENT_URL"),
   PRODUCTION_CLIENT_URL: requiredEnv("PRODUCTION_CLIENT_URL"),
+
+  // Swagger UI at /api/docs: on outside production, opt-in in production.
+  ENABLE_API_DOCS:
+    process.env.ENABLE_API_DOCS !== undefined
+      ? process.env.ENABLE_API_DOCS === "true"
+      : (process.env.NODE_ENV || "development") !== "production",
 };
 
 export default envConfig;

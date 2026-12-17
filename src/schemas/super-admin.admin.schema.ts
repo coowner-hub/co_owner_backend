@@ -1,5 +1,6 @@
 
 import { z } from "zod";
+import { checkSubscriptionChoice, subscriptionChoiceShape } from "./subscription.schema.js";
 
 export const businessTypeSchema = z.enum([
   "SALON",
@@ -72,26 +73,13 @@ export const createAdminSchema = z.object({
   branchPhone: z.string().trim().min(10).max(15).optional(),
   branchGstin: z.string().trim().max(15).optional(),
 
-  // Plan
-  planCode: z.string().trim().min(1),
-
-  // Payment
-  paymentStatus: z.enum(["PENDING", "SUCCESS"]),
-  paymentMethod: z.enum([
-    "CASH",
-    "UPI",
-    "BANK_TRANSFER",
-    "CHEQUE",
-    "RAZORPAY",
-    "STRIPE",
-    "OTHER",
-  ]),
-  referenceNo: z.string().trim().max(150).optional(),
+  // Subscription for the first branch: free trial or plan (+ payment)
+  ...subscriptionChoiceShape,
 
   // Optional branch tax
   taxPercentage: z.coerce.number().min(0).max(100).optional(),
   taxInclusive: z.boolean().default(false),
-});
+}).superRefine(checkSubscriptionChoice);
 
 export type CreateAdminBody = z.infer<typeof createAdminSchema>;
 

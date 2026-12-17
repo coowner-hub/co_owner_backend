@@ -123,9 +123,20 @@ export const findUserForAuthentication = async (userId: string) => {
       id: true,
       email: true,
       role: true,
+      platformRole: true,
       status: true,
       mustChangePassword: true,
+      lastActiveAt: true,
     },
+  });
+};
+
+// Record that the user was active (shown as "last active" in the admin panel).
+export const touchUserLastActive = async (userId: string) => {
+  return prisma.user.update({
+    where: { id: userId },
+    data: { lastActiveAt: new Date() },
+    select: { id: true },
   });
 };
 

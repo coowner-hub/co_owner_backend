@@ -2,6 +2,7 @@
 import prisma from "../config/db.js";
 import ConflictError from "../utils/errors/conflict-error.js";
 import NotFoundError from "../utils/errors/not-found-error.js";
+import { addBillingCycle } from "./subscription.repository.js";
 
 export const findPendingPayments = async () => {
   return prisma.subscriptionPayment.findMany({
@@ -37,8 +38,9 @@ export const findPendingPayments = async () => {
               id: true,
               name: true,
               code: true,
-              durationMonths: true,
-              maxEmployees: true,
+              monthlyPrice: true,
+              yearlyPrice: true,
+              maxStaffSeats: true,
             },
           },
         },
@@ -110,9 +112,14 @@ export const verifyPayment = async (
         ? subscription.endsAt
         : now;
 
-    const endDate = new Date(renewalBaseDate);
-    endDate.setMonth(
-      endDate.getMonth() + subscription.plan.durationMonths
+    if (subscription.billingCycle === "TRIAL") {
+      throw new ConflictError("Trial subscriptions have no payments to verify");
+    }
+
+    // One billing period (1 month or 1 year) per verified payment.
+    const endDate = addBillingCycle(
+      renewalBaseDate,
+      subscription.billingCycle
     );
 
     // Update payment verification details

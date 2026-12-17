@@ -13,6 +13,8 @@ import {
   rejectPayment,
 } from "../services/payment.service.js";
 import BadRequestError from "../utils/errors/bad-request-error.js";
+import { AuditAction } from "../constants/audit-actions.js";
+import { auditPaymentAction, getAuditContext } from "../services/audit-log.service.js";
 
 export const getPendingPaymentsController: RequestHandler = asyncHandler(
   async (_req, res) => {
@@ -45,6 +47,8 @@ export const verifyPaymentController: RequestHandler = asyncHandler(
       body.verificationNotes
     );
 
+    await auditPaymentAction(getAuditContext(req), AuditAction.PAYMENT_VERIFIED, paymentId);
+
     sendResponse(res, 200, {
       message: "Payment verified and subscription activated successfully",
       data: result,
@@ -71,6 +75,10 @@ export const rejectPaymentController: RequestHandler = asyncHandler(
       req.user.id,
       body.verificationNotes
     );
+
+    await auditPaymentAction(getAuditContext(req), AuditAction.PAYMENT_REJECTED, paymentId, {
+      metadata: { notes: body.verificationNotes },
+    });
 
     sendResponse(res, 200, {
       message: "Payment rejected successfully",

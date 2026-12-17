@@ -1,5 +1,7 @@
+import type { SubscriptionChoice } from "../repositories/subscription.repository.js";
 
-export interface CreateAdminInput {
+// Subscription fields (startTrial, planCode, billingCycle, payment) come from SubscriptionChoice.
+export interface CreateAdminInput extends SubscriptionChoice {
   name: string;
   email: string;
   phone: string;
@@ -19,19 +21,6 @@ export interface CreateAdminInput {
   branchPhone?: string;
   branchGstin?: string;
 
-  planCode: string;
-
-  paymentStatus: "PENDING" | "SUCCESS";
-  paymentMethod:
-    | "CASH"
-    | "UPI"
-    | "BANK_TRANSFER"
-    | "CHEQUE"
-    | "RAZORPAY"
-    | "STRIPE"
-    | "OTHER";
-
-  referenceNo?: string;
   taxPercentage?: number;
   taxInclusive: boolean;
 

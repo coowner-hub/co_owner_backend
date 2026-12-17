@@ -6,8 +6,8 @@ import {
   requirePasswordChangeComplete,
 } from "../middlewares/auth.middleware.js";
 
-import { authorizeRoles } from "../middlewares/authorize-roles.middleware.js";
-import { UserRole } from "../constants/roles.js";
+import { requirePermission } from "../middlewares/require-permission.middleware.js";
+import { PermissionArea, PermissionLevel } from "../constants/permissions.js";
 
 import  validate from "../middlewares/validate.middleware.js";
 
@@ -28,8 +28,10 @@ const paymentRouter = Router();
 paymentRouter.use(
   authenticate,
   requirePasswordChangeComplete,
-  authorizeRoles(UserRole.SUPER_ADMIN)
+  requirePermission(PermissionArea.BILLING, PermissionLevel.VIEW)
 );
+
+const canEdit = requirePermission(PermissionArea.BILLING, PermissionLevel.EDIT);
 
 // Get pending payments
 paymentRouter.get(
@@ -40,6 +42,7 @@ paymentRouter.get(
 // Verify payment
 paymentRouter.patch(
   "/:paymentId/verify",
+  canEdit,
   validate({ params : paymentIdParamSchema,body: verifyPaymentSchema }),
   verifyPaymentController
 );
@@ -47,6 +50,7 @@ paymentRouter.patch(
 // Reject payment
 paymentRouter.patch(
   "/:paymentId/reject",
+  canEdit,
   validate({params : paymentIdParamSchema, body: rejectPaymentSchema }),
   rejectPaymentController
 );

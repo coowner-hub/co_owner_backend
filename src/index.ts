@@ -13,6 +13,12 @@ import healthRouter from "./routes/health.routes.js";
 import adminRouter from "./routes/super-admin.admin.routes.js";
 import paymentRouter from "./routes/payment.routes.js";
 import businessTypeRouter from "./routes/business-type.routes.js";
+import staffRouter from "./routes/super-admin.staff.routes.js";
+import auditLogRouter from "./routes/audit-log.routes.js";
+import { planRouter, trialSettingsRouter } from "./routes/plan.routes.js";
+import { startTrialExpiryJob, stopTrialExpiryJob } from "./jobs/trial-expiry.job.js";
+import swaggerUi from "swagger-ui-express";
+import { buildOpenApiDocument } from "./docs/openapi.js";
 import corsConfig from "./config/cors.config.js";
 import HttpStatus from "./constants/http-status.js";
 
@@ -44,6 +50,24 @@ app.get("/",(_req : Request,res :Response)=>{
     });
 })
 
+// API docs (Swagger UI). See src/docs/openapi.ts.
+if (envConfig.ENABLE_API_DOCS) {
+  const openApiDocument = buildOpenApiDocument();
+
+  app.get("/api/docs.json", (_req: Request, res: Response) => {
+    res.json(openApiDocument);
+  });
+
+  app.use(
+    "/api/docs",
+    swaggerUi.serve,
+    swaggerUi.setup(openApiDocument, {
+      customSiteTitle: "Koowner API docs",
+      swaggerOptions: { persistAuthorization: true },
+    })
+  );
+}
+
 // Routes
 
 app.use("/api/v1/health", healthRouter);
@@ -59,6 +83,16 @@ app.use("/api/v1/super-admin/payments", paymentRouter);
 // TODO : geting available business types 
 
 app.use("/api/v1/super-admin/business-types", businessTypeRouter);
+
+// Platform staff and roles
+app.use("/api/v1/super-admin/staff", staffRouter);
+
+// Audit log (read-only)
+app.use("/api/v1/super-admin/audit-logs", auditLogRouter);
+
+// Plans and free trial
+app.use("/api/v1/super-admin/plans", planRouter);
+app.use("/api/v1/super-admin/trial-settings", trialSettingsRouter);
 
 
 
@@ -79,9 +113,14 @@ const startServer = async (): Promise<void> => {
       logger.info(`Server running on port ${envConfig.PORT}`);
     });
 
+    // Background jobs
+    startTrialExpiryJob();
+
     // Graceful shutdown
     const shutdown = async (signal: string): Promise<void> => {
       logger.info(`${signal} received. Shutting down...`);
+
+      stopTrialExpiryJob();
 
       server.close(async () => {
         try {

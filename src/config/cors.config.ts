@@ -5,6 +5,10 @@ import envConfig from "./env.config.js";
 const allowedOrigins = [
   envConfig.CLIENT_URL,
   envConfig.PRODUCTION_CLIENT_URL,
+  // The API's own origin, so Swagger UI "Try it out" works locally.
+  ...(envConfig.NODE_ENV !== "production"
+    ? [`http://localhost:${envConfig.PORT}`, `http://127.0.0.1:${envConfig.PORT}`]
+    : []),
 ].filter((origin): origin is string => Boolean(origin));
 
 const corsOptions: CorsOptions = {

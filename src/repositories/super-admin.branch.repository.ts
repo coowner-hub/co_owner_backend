@@ -4,11 +4,12 @@ import type { CreateBranchInput, UpdateBranchInput } from "../types/super-admin.
 import { UserRole } from "../constants/roles.js";
 import ConflictError from "../utils/errors/conflict-error.js";
 
-const addMonths = (date: Date, months: number): Date => {
-  const result = new Date(date);
-  result.setMonth(result.getMonth() + months);
-  return result;
-};
+import {
+  branchStatusFor,
+  createSubscriptionForBranch,
+  planSummary,
+  resolveSubscriptionTerms,
+} from "./subscription.repository.js";
 
 export const createBranchForAdmin = async (
   input: CreateBranchInput
@@ -44,22 +45,11 @@ export const createBranchForAdmin = async (
       throw new NotFoundError("Active admin not found");
     }
 
-    // 2. Find an active subscription plan.
-    const plan = await tx.plan.findFirst({
-      where: {
-        code: input.planCode,
-        isActive: true,
-      },
-    });
-
-    if (!plan) {
-      throw new NotFoundError("Active subscription plan not found");
-    }
+    // 2. Work out the subscription: free trial (once per tenant),
+    // free plan, or paid plan.
+    const terms = await resolveSubscriptionTerms(tx, input, admin.id);
 
     const now = new Date();
-
-    const startsAt = now;
-    const endsAt = addMonths(now, plan.durationMonths);
 
     // 3. Create the new branch.
     const branch = await tx.branch.create({
@@ -74,51 +64,18 @@ export const createBranchForAdmin = async (
         pincode: input.pincode,
         phone: input.branchPhone,
         gstin: input.branchGstin,
-        status: "ACTIVE",
+        // INACTIVE until a pending payment is verified.
+        status: branchStatusFor(terms),
       },
     });
 
-    // 4. Create subscription for this branch.
-    const subscription = await tx.subscription.create({
-      data: {
-        branchId: branch.id,
-        planId: plan.id,
-        status:
-          input.paymentStatus === "SUCCESS"
-            ? "ACTIVE"
-            : "PENDING",
-        startsAt,
-        endsAt,
-        pricePaid: plan.price,
-        maxEmployees: plan.maxEmployees,
-        createdById: input.createdById,
-      },
-    });
-
-    // 5. Create payment record.
-    const payment = await tx.subscriptionPayment.create({
-      data: {
-        subscriptionId: subscription.id,
-        amount: plan.price,
-        currency: plan.currency,
-        method: input.paymentMethod,
-        status: input.paymentStatus,
-        referenceNo: input.referenceNo,
-        recordedById: input.createdById,
-        paidAt:
-          input.paymentStatus === "SUCCESS"
-            ? now
-            : null,
-        verifiedById:
-          input.paymentStatus === "SUCCESS"
-            ? input.createdById
-            : null,
-        verifiedAt:
-          input.paymentStatus === "SUCCESS"
-            ? now
-            : null,
-      },
-    });
+    // 4-5. Create subscription, and the payment record for a paid plan.
+    const { subscription, payment } = await createSubscriptionForBranch(
+      tx,
+      branch.id,
+      terms,
+      input.createdById
+    );
 
     // 6. Create branch tax only when supplied.
     let branchTax = null;
@@ -147,14 +104,7 @@ export const createBranchForAdmin = async (
       subscription,
       payment,
       branchTax,
-      plan: {
-        name: plan.name,
-        code: plan.code,
-        durationMonths: plan.durationMonths,
-        maxEmployees: plan.maxEmployees,
-        price: plan.price,
-        currency: plan.currency,
-      },
+      plan: planSummary(terms),
     };
   });
 };
@@ -206,10 +156,10 @@ export const getBranchesByAdmin = async (adminId: string) => {
               id: true,
               name: true,
               code: true,
-              durationMonths: true,
-              price: true,
+              monthlyPrice: true,
+              yearlyPrice: true,
               currency: true,
-              maxEmployees: true,
+              maxStaffSeats: true,
             },
           },
         },

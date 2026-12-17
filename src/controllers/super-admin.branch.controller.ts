@@ -7,6 +7,8 @@ import BadRequestError from "../utils/errors/bad-request-error.js";
 import { activateBranchService, createBranch, getAdminBranches, getBranchDetailsService, suspendBranchService, updateBranchService } from "../services/super-admin.branch.service.js";
 
 import type { CreateBranchBody, UpdateBranchBody } from "../schemas/super-admin.branch.schema.js";
+import { AuditAction } from "../constants/audit-actions.js";
+import { auditBranchAction, getAuditContext } from "../services/audit-log.service.js";
 
 export const createBranchController = asyncHandler(
   async (req, res) => {
@@ -27,6 +29,10 @@ export const createBranchController = asyncHandler(
       body,
       req.user.id
     );
+
+    await auditBranchAction(getAuditContext(req), AuditAction.BRANCH_CREATED, result.branch.id, {
+      summary: `Plan ${result.plan.name}`,
+    });
 
     sendResponse(res, 201, {
       message: "Branch created successfully",
@@ -69,6 +75,10 @@ export const updateBranchController = asyncHandler(
 
     const branch = await updateBranchService(branchId, body);
 
+    await auditBranchAction(getAuditContext(req), AuditAction.BRANCH_UPDATED, branchId, {
+      summary: `Updated ${Object.keys(body).join(", ")}`,
+    });
+
     return sendResponse(res, 200, {message :"Branch updated successfully", data : branch});
   }
 );
@@ -79,6 +89,8 @@ export const suspendBranchController = asyncHandler(
 
     const branch = await suspendBranchService(branchId);
 
+    await auditBranchAction(getAuditContext(req), AuditAction.BRANCH_SUSPENDED, branchId);
+
     return sendResponse(res, 200, {message : "Branch suspended successfully", data : branch});
   }
 );
@@ -88,6 +100,8 @@ export const activateBranchController = asyncHandler(
     const { branchId } = req.params as {branchId : string};
 
     const branch = await activateBranchService(branchId);
+
+    await auditBranchAction(getAuditContext(req), AuditAction.BRANCH_ACTIVATED, branchId);
 
     return sendResponse(res, 200, {message : "Branch activated successfully", data : branch});
   }

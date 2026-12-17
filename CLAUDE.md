@@ -29,7 +29,7 @@ After a fresh clone, or after any schema change, run `prisma generate`. Code imp
 
 ## Environment
 
-[src/config/env.config.ts](src/config/env.config.ts) throws at import time if any required variable is missing. The required variables are `DATABASE_URL`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`, `FRONTEND_URL`, `CLIENT_URL` and `PRODUCTION_CLIENT_URL`. `.env.example` is out of date and does not list them all. CORS accepts only `CLIENT_URL` and `PRODUCTION_CLIENT_URL`, plus requests that have no Origin header. The DB adapter is created with `ssl.rejectUnauthorized: false`.
+[src/config/env.config.ts](src/config/env.config.ts) throws at import time if any required variable is missing. The required variables are `DATABASE_URL`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`, `FRONTEND_URL`, `CLIENT_URL` and `PRODUCTION_CLIENT_URL`. `.env.example` is out of date and does not list them all. CORS ([src/config/cors.config.ts](src/config/cors.config.ts)) accepts `CLIENT_URL`, `PRODUCTION_CLIENT_URL`, same-origin requests, and requests that have no Origin header. The DB adapter is created with `ssl.rejectUnauthorized: false`.
 
 ## Architecture
 
@@ -55,7 +55,7 @@ Each feature is split into layers, and the file names follow the pattern `<area>
 
 - Swagger UI is at `/api/docs` and the raw OpenAPI 3.1 JSON is at `/api/docs.json`. Docs are on outside production; in production they are on only when `ENABLE_API_DOCS=true`.
 - The document is built in [src/docs/openapi.ts](src/docs/openapi.ts). Request bodies, params and queries are generated from the routes' own Zod schemas with `z.toJSONSchema`, so they stay in sync automatically. **When you add or change a route, add or update its entry in `operations` there**, including its permission and the schema of its response `data`.
-- Outside production, CORS also allows `http://localhost:<PORT>` so that "Try it out" works.
+- CORS always allows same-origin requests (Origin host equals the `Host` header), so "Try it out" works on any domain. A disallowed origin gets a 403 rather than a 500.
 
 ### Platform staff and permissions
 

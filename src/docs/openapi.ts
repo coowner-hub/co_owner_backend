@@ -41,6 +41,24 @@ import {
   trialSettingsSchema,
   updatePlanSchema,
 } from "../schemas/plan.schema.js";
+import {
+  createIndustrySchema,
+  industryIdParamSchema,
+  industryListQuerySchema,
+  updateIndustrySchema,
+} from "../schemas/industry.schema.js";
+import {
+  createFlagSchema,
+  evaluateFlagsQuerySchema,
+  flagHistoryQuerySchema,
+  flagIdParamSchema,
+  flagListQuerySchema,
+  flagOverrideParamSchema,
+  flagOverrideSchema,
+  flagRolloutSchema,
+  flagRuleSchema,
+  updateFlagSchema,
+} from "../schemas/feature-flag.schema.js";
 import { PermissionArea, PermissionLevel } from "../constants/permissions.js";
 import { AuditAction } from "../constants/audit-actions.js";
 import { PlatformRole, Role, UserStatus } from "../../generated/prisma/enums.js";
@@ -313,6 +331,116 @@ const componentSchemas: Record<string, JsonSchema> = {
       updatedAt: dateTime,
     },
   },
+  Industry: {
+    type: "object",
+    description: "An industry pack. `code` is what tenant requests send as `businessType`.",
+    properties: {
+      id: { type: "string" },
+      code: { type: "string", example: "SALON" },
+      name: { type: "string", example: "Salon" },
+      description: nullable({ type: "string" }),
+      terminology: {
+        type: "object",
+        additionalProperties: { type: "string" },
+        example: { customer: "Client", appointment: "Appointment", staff: "Stylist" },
+      },
+      sortOrder: { type: "integer" },
+      isActive: { type: "boolean", description: "false = archived (not offered to new tenants)" },
+      createdAt: dateTime,
+      updatedAt: dateTime,
+      tenantCount: { type: "integer" },
+      modules: {
+        type: "array",
+        description: "Active feature flags switched on for this industry",
+        items: {
+          type: "object",
+          properties: { id: { type: "string" }, key: { type: "string" }, name: { type: "string" } },
+        },
+      },
+    },
+  },
+  FlagCell: {
+    type: "object",
+    properties: {
+      enabled: { type: "boolean" },
+      source: { type: "string", enum: ["RULE", "DEFAULT"], description: "DEFAULT = no rule, uses defaultEnabled" },
+    },
+  },
+  FeatureFlag: {
+    type: "object",
+    properties: {
+      id: { type: "string" },
+      key: { type: "string", example: "APPOINTMENTS" },
+      name: { type: "string" },
+      description: nullable({ type: "string" }),
+      defaultEnabled: { type: "boolean" },
+      rolloutPercent: { type: "integer", minimum: 0, maximum: 100 },
+      isActive: { type: "boolean", description: "false = archived (off everywhere)" },
+      createdAt: dateTime,
+      updatedAt: dateTime,
+      overrideCount: { type: "integer" },
+      plans: { type: "object", description: "Cell per plan id", additionalProperties: { $ref: "#/components/schemas/FlagCell" } },
+      industries: { type: "object", description: "Cell per industry id", additionalProperties: { $ref: "#/components/schemas/FlagCell" } },
+    },
+  },
+  FlagMatrixColumn: {
+    type: "object",
+    properties: { id: { type: "string" }, code: { type: "string" }, name: { type: "string" }, isActive: { type: "boolean" } },
+  },
+  FlagMatrix: {
+    type: "object",
+    properties: {
+      plans: { type: "array", items: { $ref: "#/components/schemas/FlagMatrixColumn" } },
+      industries: { type: "array", items: { $ref: "#/components/schemas/FlagMatrixColumn" } },
+      flags: { type: "array", items: { $ref: "#/components/schemas/FeatureFlag" } },
+    },
+  },
+  FlagOverride: {
+    type: "object",
+    properties: {
+      id: { type: "string" },
+      enabled: { type: "boolean" },
+      reason: nullable({ type: "string" }),
+      createdAt: dateTime,
+      updatedAt: dateTime,
+      tenant: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          name: { type: "string" },
+          email: { type: "string" },
+          status: enumOf(UserStatus),
+          businessName: nullable({ type: "string" }),
+        },
+      },
+    },
+  },
+  FlagEvaluation: {
+    type: "object",
+    properties: {
+      branch: { type: "object", properties: { id: { type: "string" }, name: { type: "string" } } },
+      tenant: { type: "object", properties: { id: { type: "string" }, businessName: nullable({ type: "string" }) } },
+      industry: nullable({ type: "object", properties: { id: { type: "string" }, code: { type: "string" }, name: { type: "string" } } }),
+      subscription: nullable(anyObject),
+      flags: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            key: { type: "string" },
+            name: { type: "string" },
+            enabled: { type: "boolean" },
+            reason: {
+              type: "string",
+              enum: ["ARCHIVED", "TENANT_OVERRIDE", "NO_ACTIVE_SUBSCRIPTION", "PLAN_DISABLED", "INDUSTRY_DISABLED", "OUTSIDE_ROLLOUT", "ENABLED"],
+            },
+            overrideReason: nullable({ type: "string" }),
+          },
+        },
+      },
+    },
+  },
   AuditLogFilters: {
     type: "object",
     properties: {
@@ -451,7 +579,7 @@ const buildOperation = (op: Operation) => {
 // ---------------------------------------------------------------------------
 
 const P = (area: PermissionArea, level: PermissionLevel) => ({ area, level });
-const { TENANTS, BILLING, STAFF, AUDIT_LOG } = PermissionArea;
+const { TENANTS, BILLING, STAFF, AUDIT_LOG, FEATURE_FLAGS } = PermissionArea;
 const { VIEW, EDIT, FULL } = PermissionLevel;
 
 const AUTH = "/api/v1/auth";
@@ -460,6 +588,9 @@ const PAYMENTS = "/api/v1/super-admin/payments";
 const STAFF_PATH = "/api/v1/super-admin/staff";
 const AUDIT = "/api/v1/super-admin/audit-logs";
 const PLANS = "/api/v1/super-admin/plans";
+const INDUSTRIES = "/api/v1/super-admin/industries";
+const FLAGS = "/api/v1/super-admin/feature-flags";
+const IND_TAG = "Industries and feature flags";
 
 const SUBSCRIPTION_CHOICE_NOTE = [
   "**Subscription for the branch** (subscriptions are per branch):",
@@ -605,6 +736,7 @@ const operations: Operation[] = [
   {
     method: "get", path: "/api/v1/super-admin/business-types", tag: "Tenants (legacy)", auth: P(TENANTS, VIEW),
     summary: "List business types",
+    description: "Active industries as `{ value: code, label: name, id }`. Manage them under Industries and feature flags.",
     data: anyObject,
   },
 
@@ -685,6 +817,126 @@ const operations: Operation[] = [
     summary: "Change free-trial settings",
     description: "Turn the trial on or off, set its length (1-90 days) and choose the plan it runs on (must be active). Applies to trials started from now on. Expired trials are ended automatically every 15 minutes. Audited as `TRIAL_SETTINGS_UPDATED`.",
     body: trialSettingsSchema, data: ref("TrialSettings"),
+  },
+
+  // ---- Industries and feature flags ----
+  {
+    method: "get", path: INDUSTRIES, tag: IND_TAG, auth: P(FEATURE_FLAGS, VIEW),
+    summary: "List industries with tenant counts and modules",
+    description: "Archived industries are hidden unless `includeArchived=true`.",
+    query: industryListQuerySchema, data: { type: "array", items: ref("Industry") },
+  },
+  {
+    method: "post", path: INDUSTRIES, tag: IND_TAG, auth: P(FEATURE_FLAGS, EDIT),
+    summary: "Create an industry pack",
+    description: "`code` is normalised (\"nail studio\" -> NAIL_STUDIO) and cannot change later. Audited as `INDUSTRY_CREATED`.",
+    body: createIndustrySchema, status: 201, data: ref("Industry"),
+  },
+  {
+    method: "get", path: `${INDUSTRIES}/:industryId`, tag: IND_TAG, auth: P(FEATURE_FLAGS, VIEW),
+    summary: "Industry details",
+    params: industryIdParamSchema, data: ref("Industry"),
+  },
+  {
+    method: "patch", path: `${INDUSTRIES}/:industryId`, tag: IND_TAG, auth: P(FEATURE_FLAGS, EDIT),
+    summary: "Edit an industry (name, description, terminology, order)",
+    description: "`terminology` replaces the whole object. Audited as `INDUSTRY_UPDATED`.",
+    params: industryIdParamSchema, body: updateIndustrySchema, data: ref("Industry"),
+  },
+  {
+    method: "patch", path: `${INDUSTRIES}/:industryId/archive`, tag: IND_TAG, auth: P(FEATURE_FLAGS, FULL),
+    summary: "Archive an industry",
+    description: "Existing tenants keep it; new tenants cannot choose it. Audited as `INDUSTRY_ARCHIVED`.",
+    params: industryIdParamSchema, data: ref("Industry"),
+  },
+  {
+    method: "patch", path: `${INDUSTRIES}/:industryId/restore`, tag: IND_TAG, auth: P(FEATURE_FLAGS, FULL),
+    summary: "Restore an archived industry",
+    description: "Audited as `INDUSTRY_RESTORED`.",
+    params: industryIdParamSchema, data: ref("Industry"),
+  },
+  {
+    method: "get", path: FLAGS, tag: IND_TAG, auth: P(FEATURE_FLAGS, VIEW),
+    summary: "Feature-flag matrix (flags x plans x industries)",
+    description: "Each flag has one cell per plan and per industry. A cell with `source: DEFAULT` has no rule and uses `defaultEnabled`.",
+    query: flagListQuerySchema, data: ref("FlagMatrix"),
+  },
+  {
+    method: "get", path: `${FLAGS}/history`, tag: IND_TAG, auth: P(FEATURE_FLAGS, VIEW),
+    summary: "Flag and industry change history",
+    query: flagHistoryQuerySchema, data: { type: "array", items: ref("AuditLogEntry") }, paginated: true,
+  },
+  {
+    method: "get", path: `${FLAGS}/evaluate`, tag: IND_TAG, auth: P(FEATURE_FLAGS, VIEW),
+    summary: "Which features a branch gets now, and why",
+    description: [
+      "Order of checks for each flag:",
+      "1. Archived flag -> off.",
+      "2. Tenant override -> its value.",
+      "3. No ACTIVE or TRIAL subscription -> off.",
+      "4. The plan cell AND the industry cell must be on.",
+      "5. Rollout: a stable bucket per (flag, tenant) must be below `rolloutPercent`.",
+    ].join("\n"),
+    query: evaluateFlagsQuerySchema, data: ref("FlagEvaluation"),
+  },
+  {
+    method: "post", path: FLAGS, tag: IND_TAG, auth: P(FEATURE_FLAGS, EDIT),
+    summary: "Create a feature flag",
+    description: "`key` is uppercased and cannot change later; the apps check flags by key. Audited as `FLAG_CREATED`.",
+    body: createFlagSchema, status: 201, data: ref("FeatureFlag"),
+  },
+  {
+    method: "get", path: `${FLAGS}/:flagId`, tag: IND_TAG, auth: P(FEATURE_FLAGS, VIEW),
+    summary: "Feature flag details",
+    params: flagIdParamSchema, data: ref("FeatureFlag"),
+  },
+  {
+    method: "patch", path: `${FLAGS}/:flagId`, tag: IND_TAG, auth: P(FEATURE_FLAGS, EDIT),
+    summary: "Edit a feature flag (name, description, default)",
+    description: "Audited as `FLAG_UPDATED`.",
+    params: flagIdParamSchema, body: updateFlagSchema, data: ref("FeatureFlag"),
+  },
+  {
+    method: "put", path: `${FLAGS}/:flagId/rules`, tag: IND_TAG, auth: P(FEATURE_FLAGS, EDIT),
+    summary: "Set one matrix cell (plan or industry)",
+    description: "`targetId` is a plan id (scope PLAN) or an industry id (scope INDUSTRY). `enabled: null` clears the cell so it uses `defaultEnabled`. Audited as `FLAG_RULE_CHANGED`.",
+    params: flagIdParamSchema, body: flagRuleSchema, data: ref("FeatureFlag"),
+  },
+  {
+    method: "patch", path: `${FLAGS}/:flagId/rollout`, tag: IND_TAG, auth: P(FEATURE_FLAGS, EDIT),
+    summary: "Change the rollout percentage",
+    description: "Tenants that already have the flag keep it as the percentage grows. Audited as `FLAG_ROLLOUT_CHANGED`.",
+    params: flagIdParamSchema, body: flagRolloutSchema, data: ref("FeatureFlag"),
+  },
+  {
+    method: "patch", path: `${FLAGS}/:flagId/archive`, tag: IND_TAG, auth: P(FEATURE_FLAGS, FULL),
+    summary: "Archive a feature flag (off everywhere)",
+    description: "Rules and overrides are kept for restore. Audited as `FLAG_ARCHIVED`.",
+    params: flagIdParamSchema, data: ref("FeatureFlag"),
+  },
+  {
+    method: "patch", path: `${FLAGS}/:flagId/restore`, tag: IND_TAG, auth: P(FEATURE_FLAGS, FULL),
+    summary: "Restore an archived feature flag",
+    description: "Audited as `FLAG_RESTORED`.",
+    params: flagIdParamSchema, data: ref("FeatureFlag"),
+  },
+  {
+    method: "get", path: `${FLAGS}/:flagId/overrides`, tag: IND_TAG, auth: P(FEATURE_FLAGS, VIEW),
+    summary: "Tenant overrides for a flag",
+    params: flagIdParamSchema, data: { type: "array", items: ref("FlagOverride") },
+  },
+  {
+    method: "put", path: `${FLAGS}/:flagId/overrides/:adminId`, tag: IND_TAG, auth: P(FEATURE_FLAGS, EDIT),
+    summary: "Force a flag on or off for one tenant",
+    description: "Beats the plan, industry and rollout rules for all the tenant's branches. Audited as `FLAG_OVERRIDE_SET`.",
+    params: flagOverrideParamSchema, body: flagOverrideSchema, data: ref("FlagOverride"),
+  },
+  {
+    method: "delete", path: `${FLAGS}/:flagId/overrides/:adminId`, tag: IND_TAG, auth: P(FEATURE_FLAGS, EDIT),
+    summary: "Remove a tenant override",
+    description: "Audited as `FLAG_OVERRIDE_REMOVED`.",
+    params: flagOverrideParamSchema,
+    data: { type: "object", properties: { flagId: { type: "string" }, adminId: { type: "string" } } },
   },
 
   // ---- Staff and roles ----
@@ -786,6 +1038,7 @@ export const buildOpenApiDocument = () => ({
     { name: "Tenants (legacy)", description: "`/api/v1/super-admin/admins` routes used by the current frontend." },
     { name: "Payments" },
     { name: "Plans and free trial", description: "Plans are subscribed to per branch, billed monthly or yearly." },
+    { name: "Industries and feature flags", description: "Industry packs and the per-plan / per-industry feature matrix." },
     { name: "Staff and roles" },
     { name: "Audit log", description: "Read-only. Audit entries cannot be edited or deleted." },
   ],

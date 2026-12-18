@@ -16,6 +16,8 @@ import businessTypeRouter from "./routes/business-type.routes.js";
 import staffRouter from "./routes/super-admin.staff.routes.js";
 import auditLogRouter from "./routes/audit-log.routes.js";
 import { planRouter, trialSettingsRouter } from "./routes/plan.routes.js";
+import industryRouter from "./routes/industry.routes.js";
+import featureFlagRouter from "./routes/feature-flag.routes.js";
 import { startTrialExpiryJob, stopTrialExpiryJob } from "./jobs/trial-expiry.job.js";
 import swaggerUi from "swagger-ui-express";
 import { buildOpenApiDocument } from "./docs/openapi.js";
@@ -93,6 +95,10 @@ app.use("/api/v1/super-admin/audit-logs", auditLogRouter);
 // Plans and free trial
 app.use("/api/v1/super-admin/plans", planRouter);
 app.use("/api/v1/super-admin/trial-settings", trialSettingsRouter);
+
+// Industry packs and the feature-flag matrix
+app.use("/api/v1/super-admin/industries", industryRouter);
+app.use("/api/v1/super-admin/feature-flags", featureFlagRouter);
 
 
 

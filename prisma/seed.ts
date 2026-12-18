@@ -120,8 +120,101 @@ async function main(): Promise<void> {
     });
   }
 
+  // Industry packs. The migration created the old business types; these add
+  // more. Create only: never overwrite what the super admin edited.
+  const industries = [
+    { code: "CLINIC", name: "Clinic", sortOrder: 7, terminology: { customer: "Patient", appointment: "Visit", staff: "Doctor" } },
+    { code: "RETAIL", name: "Retail", sortOrder: 8, terminology: { customer: "Customer", appointment: "Order", staff: "Staff" } },
+    { code: "FITNESS", name: "Fitness", sortOrder: 9, terminology: { customer: "Member", appointment: "Class", staff: "Trainer" } },
+  ];
+
+  for (const industry of industries) {
+    await prisma.industry.upsert({ where: { code: industry.code }, update: {}, create: industry });
+  }
+
+  // Feature flags. A flag is on for a branch when BOTH its plan cell and its
+  // industry cell are on (a missing cell uses defaultEnabled), so plan-gated
+  // flags default to on and switch off for the plans that do not include them.
+  // Rules are written only when the flag is created here.
+  const flags: {
+    key: string;
+    name: string;
+    description: string;
+    defaultEnabled: boolean;
+    planRules?: Record<string, boolean>;
+    industryRules?: Record<string, boolean>;
+  }[] = [
+    {
+      key: "APPOINTMENTS",
+      name: "Appointments",
+      description: "Booking calendar and appointment reminders",
+      defaultEnabled: true,
+      industryRules: { LAUNDRY: false, DRY_CLEANING: false, RETAIL: false },
+    },
+    {
+      key: "INVENTORY",
+      name: "Inventory",
+      description: "Products, stock and stock movements",
+      defaultEnabled: true,
+    },
+    {
+      key: "WHATSAPP_CAMPAIGNS",
+      name: "WhatsApp campaigns",
+      description: "Bulk WhatsApp offers and win-back campaigns",
+      defaultEnabled: true,
+      planRules: { STARTER: false },
+    },
+    {
+      key: "MULTI_BRANCH",
+      name: "Multi-branch reports",
+      description: "Reports that compare and combine branches",
+      defaultEnabled: true,
+      planRules: { STARTER: false },
+    },
+    {
+      key: "GST_INVOICES",
+      name: "GST invoices",
+      description: "GST-compliant invoices and tax reports",
+      defaultEnabled: true,
+    },
+  ];
+
+  let createdFlags = 0;
+
+  for (const { planRules = {}, industryRules = {}, ...flag } of flags) {
+    if (await prisma.featureFlag.findUnique({ where: { key: flag.key } })) continue;
+
+    const planIds = await prisma.plan.findMany({
+      where: { code: { in: Object.keys(planRules) } },
+      select: { id: true, code: true },
+    });
+    const industryIds = await prisma.industry.findMany({
+      where: { code: { in: Object.keys(industryRules) } },
+      select: { id: true, code: true },
+    });
+
+    await prisma.featureFlag.create({
+      data: {
+        ...flag,
+        rules: {
+          create: [
+            ...planIds.map((plan) => ({ scope: "PLAN" as const, planId: plan.id, enabled: planRules[plan.code]! })),
+            ...industryIds.map((industry) => ({
+              scope: "INDUSTRY" as const,
+              industryId: industry.id,
+              enabled: industryRules[industry.code]!,
+            })),
+          ],
+        },
+      },
+    });
+
+    createdFlags += 1;
+  }
+
   console.log(
-    `Seed completed: Super Admin (${email}), ${plans.length} plans, free trial`
+    `Seed completed: Super Admin (${email}), ${plans.length} plans, free trial, ` +
+      `${industries.length} extra industries, ${createdFlags} new feature flags`
   );
 }
 

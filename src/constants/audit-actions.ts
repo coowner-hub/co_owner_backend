@@ -32,6 +32,22 @@ export enum AuditAction {
   TRIAL_SETTINGS_UPDATED = "TRIAL_SETTINGS_UPDATED",
   TRIAL_EXPIRED = "TRIAL_EXPIRED", // system action, no staff actor
 
+  // Industries
+  INDUSTRY_CREATED = "INDUSTRY_CREATED",
+  INDUSTRY_UPDATED = "INDUSTRY_UPDATED",
+  INDUSTRY_ARCHIVED = "INDUSTRY_ARCHIVED",
+  INDUSTRY_RESTORED = "INDUSTRY_RESTORED",
+
+  // Feature flags
+  FLAG_CREATED = "FLAG_CREATED",
+  FLAG_UPDATED = "FLAG_UPDATED",
+  FLAG_RULE_CHANGED = "FLAG_RULE_CHANGED",
+  FLAG_ROLLOUT_CHANGED = "FLAG_ROLLOUT_CHANGED",
+  FLAG_ARCHIVED = "FLAG_ARCHIVED",
+  FLAG_RESTORED = "FLAG_RESTORED",
+  FLAG_OVERRIDE_SET = "FLAG_OVERRIDE_SET",
+  FLAG_OVERRIDE_REMOVED = "FLAG_OVERRIDE_REMOVED",
+
   // Exports
   AUDIT_LOG_EXPORTED = "AUDIT_LOG_EXPORTED",
 }
@@ -59,6 +75,18 @@ export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
   PLAN_DELETED: "Plan deleted",
   TRIAL_SETTINGS_UPDATED: "Trial settings changed",
   TRIAL_EXPIRED: "Trial expired",
+  INDUSTRY_CREATED: "Industry created",
+  INDUSTRY_UPDATED: "Industry updated",
+  INDUSTRY_ARCHIVED: "Industry archived",
+  INDUSTRY_RESTORED: "Industry restored",
+  FLAG_CREATED: "Flag created",
+  FLAG_UPDATED: "Flag change",
+  FLAG_RULE_CHANGED: "Flag change",
+  FLAG_ROLLOUT_CHANGED: "Flag change",
+  FLAG_ARCHIVED: "Flag archived",
+  FLAG_RESTORED: "Flag restored",
+  FLAG_OVERRIDE_SET: "Flag override",
+  FLAG_OVERRIDE_REMOVED: "Flag override removed",
   AUDIT_LOG_EXPORTED: "Export",
 };
 
@@ -70,5 +98,7 @@ export enum AuditEntity {
   SUBSCRIPTION = "Subscription",
   PLAN = "Plan",
   TRIAL_SETTINGS = "TrialSettings",
+  INDUSTRY = "Industry",
+  FEATURE_FLAG = "FeatureFlag",
   AUDIT_LOG = "AuditLog",
 }

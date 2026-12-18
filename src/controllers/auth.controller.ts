@@ -41,7 +41,6 @@ export const superAdminLoginController = asyncHandler(
       userAgent: req.get("user-agent") || undefined,
       ipAddress: req.ip,
     });
-    console.log("Result : " ,result)
     // Refresh token is stored in an HttpOnly cookie.
     res.cookie(REFRESH_COOKIE_NAME, result.refreshToken, refreshCookieOptions);
 

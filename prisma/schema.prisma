@@ -182,14 +182,9 @@ enum ExpenseCategory {
   OTHER
 }
 
-enum BusinessType {
-  SALON
-  SPA
-  NAIL_STUDIO
-  LAUNDRY
-  DRY_CLEANING
-  BARBERSHOP
-  OTHER
+enum FlagScope {
+  PLAN
+  INDUSTRY
 }
 
 
@@ -240,6 +235,7 @@ model User {
   tenantAuditLogs      AuditLog[]           @relation("AuditTenant") // role = ADMIN
   passwordResetTokens PasswordResetToken[]
   verifiedPayments SubscriptionPayment[] @relation("PaymentVerifier")
+  featureOverrides TenantFeatureOverride[] @relation("FeatureOverrideTenant") // role = ADMIN
 
   @@index([role, status])
 }
@@ -248,7 +244,8 @@ model AdminProfile {
   id           String   @id @default(cuid())
   userId       String   @unique
   user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  businessType BusinessType @default(SALON)
+  industryId   String   // the tenant's industry pack (replaces the old BusinessType enum)
+  industry     Industry @relation(fields: [industryId], references: [id])
   businessName String   // saloon brand name
   gstin        String?
   panNumber    String?
@@ -258,6 +255,85 @@ model AdminProfile {
   notes        String?  // internal notes by super admin
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
+
+  @@index([industryId])
+}
+
+// ----------------------------------------------------------------------------
+// INDUSTRIES AND FEATURE FLAGS
+// ----------------------------------------------------------------------------
+
+// An industry pack: one platform, many industries (Salon, Clinic, Retail ...).
+// `code` is what the API accepts as `businessType`. The pack's modules are the
+// feature flags switched on for the industry (FeatureFlagRule with scope INDUSTRY).
+model Industry {
+  id          String   @id @default(cuid())
+  code        String   @unique // "SALON", fixed after creation
+  name        String   // "Salon"
+  description String?
+  // Words the apps use for this industry, e.g.
+  // { "customer": "Client", "appointment": "Appointment", "staff": "Stylist" }
+  terminology Json
+  sortOrder   Int      @default(0)
+  isActive    Boolean  @default(true) // false = archived: not offered to new tenants
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  adminProfiles AdminProfile[]
+  flagRules     FeatureFlagRule[]
+}
+
+// A feature (module) that can be switched on or off per plan and per industry.
+// A feature is ON for a branch when the tenant has an override saying so, or
+// else when BOTH its plan and its industry allow it (a missing rule falls back
+// to defaultEnabled), and the tenant falls inside rolloutPercent.
+model FeatureFlag {
+  id             String   @id @default(cuid())
+  key            String   @unique // "APPOINTMENTS", fixed after creation; used by the apps
+  name           String
+  description    String?
+  defaultEnabled Boolean  @default(false) // used when a plan or industry has no rule
+  rolloutPercent Int      @default(100) // 0-100, share of eligible tenants that get it
+  isActive       Boolean  @default(true) // false = archived: off everywhere
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  rules     FeatureFlagRule[]
+  overrides TenantFeatureOverride[]
+}
+
+// One cell of the flag matrix: this flag is on/off for this plan or industry.
+model FeatureFlagRule {
+  id         String      @id @default(cuid())
+  flagId     String
+  flag       FeatureFlag @relation(fields: [flagId], references: [id], onDelete: Cascade)
+  scope      FlagScope
+  planId     String?     // scope = PLAN
+  plan       Plan?       @relation(fields: [planId], references: [id], onDelete: Cascade)
+  industryId String?     // scope = INDUSTRY
+  industry   Industry?   @relation(fields: [industryId], references: [id], onDelete: Cascade)
+  enabled    Boolean
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
+
+  @@unique([flagId, planId])
+  @@unique([flagId, industryId])
+}
+
+// Per-tenant exception that beats the plan and industry rules.
+model TenantFeatureOverride {
+  id        String      @id @default(cuid())
+  flagId    String
+  flag      FeatureFlag @relation(fields: [flagId], references: [id], onDelete: Cascade)
+  adminId   String      // tenant (admin user)
+  admin     User        @relation("FeatureOverrideTenant", fields: [adminId], references: [id], onDelete: Cascade)
+  enabled   Boolean
+  reason    String?
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+
+  @@unique([flagId, adminId])
+  @@index([adminId])
 }
 
 model RefreshToken {
@@ -309,6 +385,7 @@ model Plan {
 
   subscriptions Subscription[]
   trialSettings TrialSettings[]
+  flagRules     FeatureFlagRule[]
 }
 
 // Free-trial settings, decided by the super admin. Single row (id = 1).

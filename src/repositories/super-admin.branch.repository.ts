@@ -10,6 +10,7 @@ import {
   planSummary,
   resolveSubscriptionTerms,
 } from "./subscription.repository.js";
+import { industrySummarySelect } from "./industry.repository.js";
 
 export const createBranchForAdmin = async (
   input: CreateBranchInput
@@ -29,7 +30,7 @@ export const createBranchForAdmin = async (
           select: {
             id: true,
             businessName: true,
-            businessType: true,
+            industry: { select: industrySummarySelect },
           },
         },
       },
@@ -98,7 +99,8 @@ export const createBranchForAdmin = async (
       admin: {
         id: admin.id,
         businessName: admin.adminProfile.businessName,
-        businessType: admin.adminProfile.businessType,
+        businessType: admin.adminProfile.industry.code, // industry code, kept for the frontend
+        industry: admin.adminProfile.industry,
       },
       branch,
       subscription,
@@ -126,7 +128,7 @@ export const getBranchesByAdmin = async (adminId: string) => {
       adminProfile: {
         select: {
           businessName: true,
-          businessType: true,
+          industry: { select: industrySummarySelect },
         },
       },
     },
@@ -178,7 +180,8 @@ export const getBranchesByAdmin = async (adminId: string) => {
       name: admin.name,
       email: admin.email,
       businessName: admin.adminProfile.businessName,
-      businessType: admin.adminProfile.businessType,
+      businessType: admin.adminProfile.industry.code, // industry code, kept for the frontend
+      industry: admin.adminProfile.industry,
     },
     totalBranches: branches.length,
     branches,

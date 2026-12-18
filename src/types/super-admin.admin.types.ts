@@ -6,7 +6,7 @@ export interface CreateAdminInput extends SubscriptionChoice {
   email: string;
   phone: string;
   passwordHash: string;
-  businessType: "SALON" | "SPA" | "NAIL_STUDIO" | "LAUNDRY" | "DRY_CLEANING" | "BARBERSHOP" | "OTHER" ;
+  businessType: string; // industry code, e.g. "SALON"
 
   businessName: string;
   gstin?: string;

@@ -7,7 +7,6 @@ import {
 } from "../repositories/super-admin.admin.repository.js";
 import ConflictError from "../utils/errors/conflict-error.js";
 import type { CreateAdminBody, UpdateAdminBody } from "../schemas/super-admin.admin.schema.js";
-import type { BusinessType } from "../../generated/prisma/client.js";
 
 export const createAdmin = async (
   body: CreateAdminBody,
@@ -40,7 +39,7 @@ export const createAdmin = async (
   }
 };
 
-export const getTenants = async (businessType?: BusinessType) => {
+export const getTenants = async (businessType?: string) => {
   return findAllTenants(businessType);
 };
 

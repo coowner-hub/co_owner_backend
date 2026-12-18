@@ -3,9 +3,19 @@ import prisma from "../config/db.js";
 import NotFoundError from "../utils/errors/not-found-error.js";
 import type { CreateAdminInput } from "../types/super-admin.admin.types.js";
 import { UserRole } from "../constants/roles.js";
-import type { BusinessType } from "../../generated/prisma/client.js";
 import { UpdateAdminBody } from "../schemas/super-admin.admin.schema.js";
 import ConflictError from "../utils/errors/conflict-error.js";
+import {
+  findActiveIndustryByCodeOrThrow,
+  industrySummarySelect,
+} from "./industry.repository.js";
+
+// AdminProfile with its industry. `businessType` (the industry code) is kept in
+// responses because the existing frontend reads it.
+const withBusinessType = <T extends { industry: { code: string } }>(profile: T) => ({
+  ...profile,
+  businessType: profile.industry.code,
+});
 
 import {
   branchStatusFor,
@@ -21,6 +31,9 @@ export const createAdminWithBranch = async (
     // 1. Work out the subscription: free trial, free plan, or paid plan.
     // A brand-new tenant has never used a trial (adminId = null).
     const terms = await resolveSubscriptionTerms(tx, input, null);
+
+    // `businessType` is the industry code (e.g. "SALON").
+    const industry = await findActiveIndustryByCodeOrThrow(tx, input.businessType);
 
     const now = new Date();
 
@@ -49,14 +62,17 @@ export const createAdminWithBranch = async (
     });
 
     // 3. Create business profile
-    const adminprofile = await tx.adminProfile.create({
-      data: {
-        userId: admin.id,
-        businessType :input.businessType,
-        businessName: input.businessName,
-        gstin: input.gstin,
-      },
-    });
+    const adminprofile = withBusinessType(
+      await tx.adminProfile.create({
+        data: {
+          userId: admin.id,
+          industryId: industry.id,
+          businessName: input.businessName,
+          gstin: input.gstin,
+        },
+        include: { industry: { select: industrySummarySelect } },
+      })
+    );
 
     // 4. Create first branch
     const branch = await tx.branch.create({
@@ -114,7 +130,8 @@ export const createAdminWithBranch = async (
   });
 };
 
-export const findAllTenants = async (businessType?: BusinessType) => {
+// `businessType` filter is an industry code (e.g. "SALON").
+export const findAllTenants = async (businessType?: string) => {
   const tenants = await prisma.user.findMany({
     where: {
       role: UserRole.ADMIN,
@@ -123,7 +140,7 @@ export const findAllTenants = async (businessType?: BusinessType) => {
         ? {
             adminProfile: {
               is: {
-                businessType,
+                industry: { code: businessType },
               },
             },
           }
@@ -144,7 +161,7 @@ export const findAllTenants = async (businessType?: BusinessType) => {
       adminProfile: {
         select: {
           id: true,
-          businessType: true,
+          industry: { select: industrySummarySelect },
           businessName: true,
           gstin: true,
           panNumber: true,
@@ -177,7 +194,7 @@ export const findAllTenants = async (businessType?: BusinessType) => {
       mustChangePassword: tenant.mustChangePassword,
       lastLoginAt: tenant.lastLoginAt,
       createdAt: tenant.createdAt,
-      business: tenant.adminProfile,
+      business: tenant.adminProfile ? withBusinessType(tenant.adminProfile) : null,
       totalBranches: tenant._count.ownedBranches,
     })),
   };
@@ -219,14 +236,18 @@ export const updateAdminDetails = async (
       ...(input.phone !== undefined && { phone: input.phone }),
     };
 
+    // Changing businessType moves the tenant to another industry pack.
+    const industry =
+      input.businessType !== undefined
+        ? await findActiveIndustryByCodeOrThrow(tx, input.businessType)
+        : null;
+
     // Update only the admin profile fields provided in the request.
     const profileData = {
       ...(input.businessName !== undefined && {
         businessName: input.businessName,
       }),
-      ...(input.businessType !== undefined && {
-        businessType: input.businessType,
-      }),
+      ...(industry && { industryId: industry.id }),
       ...(input.gstin !== undefined && { gstin: input.gstin }),
       ...(input.panNumber !== undefined && {
         panNumber: input.panNumber,
@@ -252,7 +273,7 @@ export const updateAdminDetails = async (
     }
 
     // Return the updated details.
-    return tx.user.findUnique({
+    const updated = await tx.user.findUnique({
       where: { id: admin.id },
       select: {
         id: true,
@@ -267,7 +288,7 @@ export const updateAdminDetails = async (
         adminProfile: {
           select: {
             businessName: true,
-            businessType: true,
+            industry: { select: industrySummarySelect },
             gstin: true,
             panNumber: true,
             address: true,
@@ -278,6 +299,11 @@ export const updateAdminDetails = async (
         },
       },
     });
+
+    return updated && {
+      ...updated,
+      adminProfile: updated.adminProfile ? withBusinessType(updated.adminProfile) : null,
+    };
   });
 };
 

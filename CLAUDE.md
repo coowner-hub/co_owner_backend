@@ -73,6 +73,19 @@ Each feature is split into layers, and the file names follow the pattern `<area>
 - [src/jobs/trial-expiry.job.ts](src/jobs/trial-expiry.job.ts) runs in-process every 15 minutes. It marks trials whose `endsAt` has passed as EXPIRED and deactivates the branch unless the branch has a paid ACTIVE subscription.
 - Migrations that rename or convert columns are written by hand, because `prisma migrate dev` cannot run non-interactively when data would be lost. Use `npx prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --script --config prisma7.config.ts` to get the generated SQL, edit it, then run `prisma migrate deploy`.
 
+### Industries and feature flags
+
+- `Industry` rows replace the old `BusinessType` enum. The API still names the field `businessType`; its value is an industry `code` (for example "SALON"). It is normalized ("nail studio" becomes NAIL_STUDIO) and checked against the database with `findActiveIndustryByCodeOrThrow`, so archived or unknown codes get a 400. Tenant responses include `businessType` (the code) and `industry`. `/super-admin/business-types` now lists the active industries.
+- A `FeatureFlag` has one cell per plan and one per industry (`FeatureFlagRule`). A missing cell falls back to `defaultEnabled`. A tenant's `TenantFeatureOverride` beats every rule.
+- `evaluateFlag` in [src/services/feature-flag.service.ts](src/services/feature-flag.service.ts) is the only resolver. It checks in this order:
+  1. An archived flag is off.
+  2. A tenant override wins.
+  3. With no ACTIVE or TRIAL subscription, the flag is off.
+  4. The plan cell AND the industry cell must both be on.
+  5. Rollout: the bucket `sha256(key:adminId) % 100` must be below `rolloutPercent`.
+- Because both cells fall back to the same default, a plan-gated flag uses `defaultEnabled: true` with explicit "off" rules for the plans that don't include it.
+- Routes are `/api/v1/super-admin/industries` and `/api/v1/super-admin/feature-flags`, permission area FEATURE_FLAGS. Flag keys and industry codes cannot change after creation.
+
 ### Audit log
 
 - Every platform-admin write must record an audit entry. After the service call succeeds, call `recordAudit(getAuditContext(req), {...})`, or the helpers `auditTenantAction`, `auditBranchAction` and `auditPaymentAction`, which look up the target's label. These are in [src/services/audit-log.service.ts](src/services/audit-log.service.ts). Add new actions, with a UI label, to [src/constants/audit-actions.ts](src/constants/audit-actions.ts).

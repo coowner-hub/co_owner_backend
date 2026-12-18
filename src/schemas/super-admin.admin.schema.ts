@@ -2,26 +2,29 @@
 import { z } from "zod";
 import { checkSubscriptionChoice, subscriptionChoiceShape } from "./subscription.schema.js";
 
-export const businessTypeSchema = z.enum([
-  "SALON",
-  "SPA",
-  "NAIL_STUDIO",
-  "LAUNDRY",
-  "DRY_CLEANING",
-  "BARBERSHOP",
-  "OTHER",
-]);
+// Normalise "nail studio" / "nail-studio" -> "NAIL_STUDIO".
+const normalizeCode = (value: unknown) => {
+  if (typeof value !== "string") {
+    return value;
+  }
+
+  const normalized = value.trim().replace(/[\s-]+/g, "_").toUpperCase();
+
+  return normalized === "" ? undefined : normalized;
+};
+
+// `businessType` is an industry code (e.g. "SALON"). Industries are managed by
+// the super admin, so whether the code exists is checked against the database.
+export const businessTypeSchema = z.preprocess(
+  normalizeCode,
+  z.string().regex(/^[A-Z0-9_]{2,40}$/, "Invalid business type (industry code)")
+);
 
 export const getTenantsQuerySchema = z.object({
-  businessType: z.preprocess((value) => {
-    if (typeof value !== "string") {
-      return value;
-    }
-
-    const normalized = value.trim().replace(/[\s-]+/g, "_").toUpperCase();
-
-    return normalized === "" ? undefined : normalized;
-  }, businessTypeSchema.optional()),
+  businessType: z.preprocess(
+    normalizeCode,
+    z.string().regex(/^[A-Z0-9_]{2,40}$/, "Invalid business type (industry code)").optional()
+  ),
 });
 
 export type GetTenantsQuery = z.infer<typeof getTenantsQuerySchema>;

@@ -19,6 +19,7 @@ import { planRouter, trialSettingsRouter } from "./routes/plan.routes.js";
 import industryRouter from "./routes/industry.routes.js";
 import featureFlagRouter from "./routes/feature-flag.routes.js";
 import tenantRouter from "./routes/super-admin.tenant.routes.js";
+import billingRouter from "./routes/billing.routes.js";
 import { startTrialExpiryJob, stopTrialExpiryJob } from "./jobs/trial-expiry.job.js";
 import swaggerUi from "swagger-ui-express";
 import { buildOpenApiDocument } from "./docs/openapi.js";
@@ -107,6 +108,9 @@ app.use("/api/v1/super-admin/feature-flags", featureFlagRouter);
 
 // Tenants, their branches and branch subscriptions (replaces the legacy /admins routes)
 app.use("/api/v1/super-admin/tenants", tenantRouter);
+
+// Billing and collections (invoices, refunds, dues, reminders)
+app.use("/api/v1/super-admin/billing", billingRouter);
 
 
 

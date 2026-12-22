@@ -10,6 +10,8 @@ import type {
 import BadRequestError from "../utils/errors/bad-request-error.js";
 import ConflictError from "../utils/errors/conflict-error.js";
 import NotFoundError from "../utils/errors/not-found-error.js";
+import { taxForBranch } from "./billing-settings.repository.js";
+import { issueInvoicesForSubscription } from "./invoice.repository.js";
 
 type Tx = Prisma.TransactionClient;
 
@@ -36,7 +38,7 @@ export interface SubscriptionTerms {
     status: "PENDING" | "SUCCESS";
     method: PaymentMethod;
     referenceNo?: string | null;
-    amount?: Prisma.Decimal; // defaults to price (less after a proration credit)
+    amount?: Prisma.Decimal; // before tax; defaults to price (less after a proration credit)
   } | null;
   // Plan changes and renewals (see super-admin.subscription.service.ts)
   changeType?: SubscriptionChangeType;
@@ -196,11 +198,15 @@ export const createSubscriptionForBranch = async (
 
   if (terms.payment) {
     const isPaid = terms.payment.status === "SUCCESS";
+    // GST (when enabled in billing settings) is added on top of the price.
+    const tax = await taxForBranch(tx, branchId, terms.payment.amount ?? terms.price);
 
     payment = await tx.subscriptionPayment.create({
       data: {
         subscriptionId: subscription.id,
-        amount: terms.payment.amount ?? terms.price,
+        amount: tax.total,
+        taxableAmount: tax.taxable,
+        taxAmount: tax.tax,
         currency: terms.plan.currency,
         method: terms.payment.method,
         status: terms.payment.status,
@@ -212,6 +218,12 @@ export const createSubscriptionForBranch = async (
         verifiedAt: isPaid ? now : null,
       },
     });
+  }
+
+  // Paid and running at once (new tenant or branch): invoice now. Rows that
+  // start PENDING are invoiced by activateSubscription.
+  if (subscription.status === "ACTIVE" && payment?.status === "SUCCESS") {
+    await issueInvoicesForSubscription(tx, subscription.id);
   }
 
   return { subscription, payment };
@@ -284,6 +296,24 @@ export const liveSubscriptionWhere = (now: Date) =>
     endsAt: { gt: now },
   }) satisfies Prisma.SubscriptionWhereInput;
 
+// A paid period that ended unpaid but is still inside its grace days.
+export const inGraceWhere = (now: Date) =>
+  ({ status: "PAST_DUE", graceEndsAt: { gt: now } }) satisfies Prisma.SubscriptionWhereInput;
+
+// Rows that let a branch work right now: a running period or trial, or grace.
+export const accessSubscriptionWhere = (now: Date) =>
+  ({ OR: [liveSubscriptionWhere(now), inGraceWhere(now)] }) satisfies Prisma.SubscriptionWhereInput;
+
+// Where a renewal or plan change paid during grace starts: at the end of the
+// lapsed period, so the grace days are paid for. If that period would already
+// be over, it starts now.
+export const resumeStart = (
+  pastDue: { endsAt: Date } | null,
+  cycle: BillingCycle,
+  now: Date
+): Date =>
+  pastDue && addBillingCycle(pastDue.endsAt, cycle) > now ? pastDue.endsAt : now;
+
 const subscriptionStateInclude = {
   plan: { select: { id: true, code: true, name: true, currency: true, isActive: true } },
   scheduledPlan: { select: { id: true, code: true, name: true } },
@@ -296,9 +326,10 @@ export type BranchSubscription = Prisma.SubscriptionGetPayload<{
 // current  = gives access now (ACTIVE or TRIAL)
 // upcoming = paid renewal that starts when current ends
 // pending  = waiting for its payment to be verified
+// pastDue  = period ended unpaid, branch still works until graceEndsAt
 // latest   = most recent row of any status (for expired branches)
 export const findBranchSubscriptionState = async (db: Db, branchId: string, now: Date) => {
-  const [current, upcoming, pending, latest] = await Promise.all([
+  const [current, upcoming, pending, pastDue, latest] = await Promise.all([
     db.subscription.findFirst({
       where: { branchId, ...liveSubscriptionWhere(now) },
       include: subscriptionStateInclude,
@@ -315,13 +346,18 @@ export const findBranchSubscriptionState = async (db: Db, branchId: string, now:
       orderBy: { createdAt: "desc" },
     }),
     db.subscription.findFirst({
+      where: { branchId, status: "PAST_DUE" },
+      include: subscriptionStateInclude,
+      orderBy: { endsAt: "desc" },
+    }),
+    db.subscription.findFirst({
       where: { branchId, status: { not: "PENDING" } },
       include: subscriptionStateInclude,
       orderBy: [{ endsAt: "desc" }, { createdAt: "desc" }],
     }),
   ]);
 
-  return { current, upcoming, pending, latest };
+  return { current, upcoming, pending, pastDue, latest };
 };
 
 // Price per month, to compare plans billed monthly and yearly.
@@ -341,8 +377,11 @@ export const planPriceFor = (plan: Plan, cycle: "MONTHLY" | "YEARLY"): Prisma.De
 // Start a subscription once it is paid (or costs nothing).
 // - A renewal (startsAt at or after the previous row's end) waits for the
 //   previous row to finish, then runs one billing period.
+// - After a lapsed period (previous row PAST_DUE) it starts where that period
+//   ended, and the lapsed row becomes EXPIRED.
 // - Anything else starts now and ends the previous row at once
 //   (TRIAL -> EXPIRED, paid -> CANCELLED).
+// Paid payments of the row are invoiced here.
 export const activateSubscription = async (tx: Tx, subscriptionId: string, now: Date) => {
   const subscription = await tx.subscription.findUniqueOrThrow({
     where: { id: subscriptionId },
@@ -361,10 +400,26 @@ export const activateSubscription = async (tx: Tx, subscriptionId: string, now: 
   const waitsForPrevious =
     previousIsLive && subscription.startsAt.getTime() >= previous.endsAt.getTime();
 
-  const startsAt = waitsForPrevious ? previous.endsAt : now;
+  const previousPastDue = previous !== null && previous.status === "PAST_DUE";
+
+  const startsAt = waitsForPrevious
+    ? previous.endsAt
+    : previousPastDue
+      ? resumeStart(previous, subscription.billingCycle, now)
+      : now;
   const endsAt = addBillingCycle(startsAt, subscription.billingCycle);
 
-  if (previous && previousIsLive && !waitsForPrevious) {
+  if (previous && previousPastDue) {
+    await tx.subscription.update({
+      where: { id: previous.id },
+      data: {
+        status: "EXPIRED",
+        graceEndsAt: now,
+        scheduledPlanId: null,
+        scheduledBillingCycle: null,
+      },
+    });
+  } else if (previous && previousIsLive && !waitsForPrevious) {
     await tx.subscription.update({
       where: { id: previous.id },
       data: {
@@ -396,6 +451,14 @@ export const activateSubscription = async (tx: Tx, subscriptionId: string, now: 
     where: { id: subscription.branchId, status: "INACTIVE" },
     data: { status: "ACTIVE" },
   });
+
+  // Any other lapsed period of the branch is now settled.
+  await tx.subscription.updateMany({
+    where: { branchId: subscription.branchId, status: "PAST_DUE", id: { not: subscription.id } },
+    data: { status: "EXPIRED", graceEndsAt: now },
+  });
+
+  await issueInvoicesForSubscription(tx, subscription.id);
 
   return activated;
 };
@@ -443,7 +506,7 @@ export const closeEndedPaidSubscription = async (
 
     if (count === 0) return false;
 
-    const live = await tx.subscription.count({ where: { branchId, ...liveSubscriptionWhere(now) } });
+    const live = await tx.subscription.count({ where: { branchId, ...accessSubscriptionWhere(now) } });
 
     if (live === 0) {
       await tx.branch.updateMany({
@@ -452,6 +515,94 @@ export const closeEndedPaidSubscription = async (
       });
     }
 
+    return true;
+  });
+};
+
+// ---- Overdue: paid periods that ran out with no renewal ----
+
+// Paid rows whose period is over, with nothing else running on the branch.
+// (Rows set to cancel at period end, or already renewed, are closed by
+// closeEndedPaidSubscription instead.)
+export const findLapsedPaidSubscriptions = async (now: Date, take: number) => {
+  return prisma.subscription.findMany({
+    where: {
+      status: "ACTIVE",
+      billingCycle: { in: ["MONTHLY", "YEARLY"] },
+      endsAt: { lte: now },
+      cancelAtPeriodEnd: false,
+      branch: { subscriptions: { none: liveSubscriptionWhere(now) } },
+    },
+    select: {
+      id: true,
+      endsAt: true,
+      branch: { select: { id: true, name: true, adminId: true } },
+      plan: { select: { name: true } },
+    },
+    orderBy: { endsAt: "asc" },
+    take,
+  });
+};
+
+const deactivateBranchWithoutAccess = async (tx: Tx, branchId: string, now: Date) => {
+  const access = await tx.subscription.count({ where: { branchId, ...accessSubscriptionWhere(now) } });
+
+  if (access === 0) {
+    await tx.branch.updateMany({ where: { id: branchId, status: "ACTIVE" }, data: { status: "INACTIVE" } });
+  }
+};
+
+const DAY = 24 * 60 * 60 * 1000;
+
+// Start the grace period (endsAt + graceDays). With no grace left, the row
+// expires at once and the branch becomes INACTIVE.
+export const markSubscriptionPastDue = async (
+  subscriptionId: string,
+  branchId: string,
+  endsAt: Date,
+  graceDays: number,
+  now: Date
+): Promise<"PAST_DUE" | "EXPIRED" | null> => {
+  const graceEndsAt = new Date(endsAt.getTime() + graceDays * DAY);
+  const status = graceEndsAt > now ? "PAST_DUE" : "EXPIRED";
+
+  return prisma.$transaction(async (tx) => {
+    const { count } = await tx.subscription.updateMany({
+      where: { id: subscriptionId, status: "ACTIVE", endsAt: { lte: now } },
+      data: { status, graceEndsAt },
+    });
+
+    if (count === 0) return null;
+    if (status === "EXPIRED") await deactivateBranchWithoutAccess(tx, branchId, now);
+
+    return status;
+  });
+};
+
+export const findGraceEndedSubscriptions = async (now: Date, take: number) => {
+  return prisma.subscription.findMany({
+    where: { status: "PAST_DUE", graceEndsAt: { lte: now } },
+    select: {
+      id: true,
+      branch: { select: { id: true, name: true, adminId: true } },
+      plan: { select: { name: true } },
+    },
+    orderBy: { graceEndsAt: "asc" },
+    take,
+  });
+};
+
+// Grace is over and still unpaid: EXPIRED, and the branch becomes INACTIVE.
+export const expirePastDueSubscription = async (subscriptionId: string, branchId: string, now: Date) => {
+  return prisma.$transaction(async (tx) => {
+    const { count } = await tx.subscription.updateMany({
+      where: { id: subscriptionId, status: "PAST_DUE", graceEndsAt: { lte: now } },
+      data: { status: "EXPIRED" },
+    });
+
+    if (count === 0) return false;
+
+    await deactivateBranchWithoutAccess(tx, branchId, now);
     return true;
   });
 };

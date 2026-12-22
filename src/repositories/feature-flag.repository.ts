@@ -1,5 +1,6 @@
 import prisma from "../config/db.js";
 import type { FlagScope, Prisma } from "../../generated/prisma/client.js";
+import { accessSubscriptionWhere } from "./subscription.repository.js";
 
 const ruleSelect = {
   id: true,
@@ -155,7 +156,8 @@ export const findBranchFlagContext = async (branchId: string) => {
         },
       },
       subscriptions: {
-        where: { status: { in: ["ACTIVE", "TRIAL"] }, startsAt: { lte: now }, endsAt: { gt: now } },
+        // A branch in its grace period keeps its features.
+        where: accessSubscriptionWhere(now),
         orderBy: { endsAt: "desc" },
         take: 1,
         select: {

@@ -31,8 +31,9 @@ const optionalEnum = <const T extends readonly [string, ...string[]]>(values: T)
 //   PAID            at least one branch on a running paid plan
 //   TRIAL           at least one branch in a running trial
 //   PENDING_PAYMENT at least one payment waiting for verification
-//   EXPIRED         no branch has a running plan or trial
-export const TENANT_SUBSCRIPTION_STATES = ["PAID", "TRIAL", "PENDING_PAYMENT", "EXPIRED"] as const;
+//   PAST_DUE        a branch's paid period ended unpaid and is in its grace days
+//   EXPIRED         no branch has a running plan, trial or grace period
+export const TENANT_SUBSCRIPTION_STATES = ["PAID", "TRIAL", "PENDING_PAYMENT", "PAST_DUE", "EXPIRED"] as const;
 
 const tenantFilterSchema = z
   .object({
@@ -88,7 +89,7 @@ export const tenantNoteSchema = z.object({
 });
 
 export const tenantPaymentsQuerySchema = paginationQuerySchema.extend({
-  status: optionalEnum(["PENDING", "SUCCESS", "FAILED", "REFUNDED"] as const),
+  status: optionalEnum(["PENDING", "SUCCESS", "FAILED", "REFUNDED", "PARTIALLY_REFUNDED"] as const),
 });
 
 export const tenantPageQuerySchema = paginationQuerySchema;

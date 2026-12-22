@@ -8,8 +8,10 @@ import {
   findBranchSubscriptionState,
   monthlyEquivalent,
   planPriceFor,
+  resumeStart,
   type BranchSubscription,
 } from "../repositories/subscription.repository.js";
+import { taxForBranch } from "../repositories/billing-settings.repository.js";
 import type {
   CancelSubscriptionBody,
   ChangePlanBody,
@@ -32,6 +34,10 @@ import NotFoundError from "../utils/errors/not-found-error.js";
 //   default; the next renewal uses the new plan.
 // - Trial -> paid: starts now.
 // - Only one PENDING row and one prepaid renewal per branch at a time.
+// - Paid during grace (PAST_DUE): the new period starts where the lapsed one
+//   ended, so the grace days are paid for.
+// - Amounts here are before tax; GST is added to the payment (see
+//   createSubscriptionForBranch) and shown in the quote.
 
 type Tx = Prisma.TransactionClient;
 type ApplyAt = "NOW" | "PERIOD_END";
@@ -129,7 +135,9 @@ const planChange = async (
   const plan = await getActivePlanOrThrow(tx, input.planCode);
   const price = planPriceFor(plan, input.billingCycle);
   const current = state.current;
-  const base = current ?? state.latest;
+  // A lapsed period in grace is what the branch is on, even if a later row
+  // (a cancelled renewal, say) exists.
+  const base = current ?? state.pastDue ?? state.latest;
 
   const changeType: SubscriptionChangeType = base
     ? classifyChange(base, plan, input.billingCycle, price)
@@ -155,7 +163,9 @@ const planChange = async (
 
   const prorationCredit = applyAt === "NOW" && current ? unusedValue(current, now) : ZERO;
   const amountDue = applyAt === "NOW" ? Prisma.Decimal.max(ZERO, price.sub(prorationCredit)) : ZERO;
-  const startsAt = applyAt === "NOW" ? now : current!.endsAt;
+  const startsAt =
+    applyAt === "NOW" ? resumeStart(state.pastDue, input.billingCycle, now) : current!.endsAt;
+  const tax = await taxForBranch(tx, branchId, amountDue);
 
   return {
     state,
@@ -167,6 +177,7 @@ const planChange = async (
     defaultApplyAt,
     prorationCredit,
     amountDue,
+    tax,
     startsAt,
     endsAt: addBillingCycle(startsAt, input.billingCycle),
   };
@@ -186,7 +197,17 @@ const formatQuote = (quote: Awaited<ReturnType<typeof planChange>>) => ({
   billingCycle: quote.billingCycle,
   price: quote.price,
   prorationCredit: quote.prorationCredit,
-  amountDue: quote.amountDue,
+  amountDue: quote.amountDue, // before tax
+  tax: {
+    type: quote.tax.taxType,
+    rate: quote.tax.taxRate,
+    cgst: quote.tax.cgst,
+    sgst: quote.tax.sgst,
+    igst: quote.tax.igst,
+    amount: quote.tax.tax,
+  },
+  totalDue: quote.tax.total, // what the tenant pays
+  pastDue: summarize(quote.state.pastDue),
   startsAt: quote.startsAt,
   endsAt: quote.endsAt,
   note:
@@ -239,7 +260,7 @@ export const changePlan = async (branchId: string, body: ChangePlanBody, actorId
     requirePayment(quote.amountDue, body);
 
     const paidNow = quote.amountDue.isZero() || body.paymentStatus === "SUCCESS";
-    const previous = quote.state.current ?? quote.state.latest;
+    const previous = quote.state.current ?? quote.state.pastDue ?? quote.state.latest;
 
     const { subscription, payment } = await createSubscriptionForBranch(
       tx,
@@ -321,7 +342,7 @@ export const renewSubscription = async (
       );
     }
 
-    const base = state.current ?? state.latest;
+    const base = state.current ?? state.pastDue ?? state.latest;
 
     if (!base) {
       throw new BadRequestError("This branch has no subscription to renew. Use change plan");
@@ -343,7 +364,7 @@ export const renewSubscription = async (
     const price = planPriceFor(plan, cycle);
     requirePayment(price, body);
 
-    const startsAt = current ? current.endsAt : now;
+    const startsAt = current ? current.endsAt : resumeStart(state.pastDue, cycle, now);
     const changeType =
       current?.scheduledPlanId ? classifyChange(base, plan, cycle, price) : "RENEWAL";
     const paidNow = price.isZero() || body.paymentStatus === "SUCCESS";
@@ -394,6 +415,7 @@ export const extendTrial = async (branchId: string, body: ExtendTrialBody) => {
     const reopenable =
       !state.current &&
       !state.pending &&
+      !state.pastDue &&
       !state.upcoming &&
       state.latest?.billingCycle === "TRIAL" &&
       state.latest.status === "EXPIRED"
@@ -444,10 +466,16 @@ export const cancelSubscription = async (branchId: string, body: CancelSubscript
 
   const result = await prisma.$transaction(async (tx) => {
     const now = new Date();
-    const { current, upcoming, pending } = await findBranchSubscriptionState(tx, branchId, now);
+    const { current, upcoming, pending, pastDue } = await findBranchSubscriptionState(tx, branchId, now);
 
     if (body.when === "PERIOD_END") {
-      if (!current) throw new ConflictError("This branch has no running subscription");
+      if (!current) {
+        throw new ConflictError(
+          pastDue
+            ? "The period has already ended and is waiting for payment. Cancel NOW to stop the grace period"
+            : "This branch has no running subscription"
+        );
+      }
 
       if (current.billingCycle === "TRIAL") {
         throw new BadRequestError(
@@ -476,7 +504,7 @@ export const cancelSubscription = async (branchId: string, body: CancelSubscript
       return { when: body.when, endsAt: current.endsAt, cancelled: [subscription.id] };
     }
 
-    const targets = [current, upcoming, pending].filter((item) => item !== null);
+    const targets = [current, upcoming, pending, pastDue].filter((item) => item !== null);
 
     if (targets.length === 0) {
       throw new ConflictError("This branch has nothing to cancel");
@@ -491,6 +519,7 @@ export const cancelSubscription = async (branchId: string, body: CancelSubscript
           cancelReason: body.reason,
           // A running period stops now; a future or unpaid one never started.
           ...(target === current && { endsAt: now }),
+          ...(target === pastDue && { graceEndsAt: now }),
           scheduledPlanId: null,
           scheduledBillingCycle: null,
           cancelAtPeriodEnd: false,

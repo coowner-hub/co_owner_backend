@@ -59,11 +59,18 @@ const summarizeTenantRow = (tenant: TenantRowRecord, now: Date) => {
   let trial = false;
   let trialEndsAt: Date | null = null;
   let pendingPayments = 0;
+  let pastDueBranches = 0;
   const plans = new Map<string, string>();
 
   for (const branch of tenant.ownedBranches) {
     for (const subscription of branch.subscriptions) {
       pendingPayments += subscription.payments.length;
+
+      if (subscription.status === "PAST_DUE") {
+        pastDueBranches++;
+        plans.set(subscription.plan.code, subscription.plan.name);
+        continue;
+      }
 
       if (!isLive(subscription, now)) continue;
 
@@ -97,7 +104,16 @@ const summarizeTenantRow = (tenant: TenantRowRecord, now: Date) => {
     state: tenant.adminProfile?.state ?? null,
     branchCount: tenant.ownedBranches.length,
     activeBranchCount: tenant.ownedBranches.filter((branch) => branch.status === "ACTIVE").length,
-    subscriptionState: paid ? "PAID" : trial ? "TRIAL" : pendingPayments > 0 ? "PENDING_PAYMENT" : "EXPIRED",
+    subscriptionState: paid
+      ? "PAID"
+      : trial
+        ? "TRIAL"
+        : pastDueBranches > 0
+          ? "PAST_DUE"
+          : pendingPayments > 0
+            ? "PENDING_PAYMENT"
+            : "EXPIRED",
+    pastDueBranches,
     plans: [...plans].map(([code, name]) => ({ code, name })),
     mrr: money(mrr), // monthly recurring revenue: yearly plans count as price / 12
     trialEndsAt,
@@ -121,17 +137,18 @@ export const getTenantSummary = async () => {
   const now = new Date();
   const where = (filter: TenantExportQuery) => buildTenantWhere(filter, now);
 
-  const [total, active, suspended, paid, trial, pendingPayment, expired] = await Promise.all([
+  const [total, active, suspended, paid, trial, pendingPayment, pastDue, expired] = await Promise.all([
     countTenantsWhere(where({})),
     countTenantsWhere(where({ status: "ACTIVE" })),
     countTenantsWhere(where({ status: "SUSPENDED" })),
     countTenantsWhere(where({ subscription: "PAID" })),
     countTenantsWhere(where({ subscription: "TRIAL" })),
     countTenantsWhere(where({ subscription: "PENDING_PAYMENT" })),
+    countTenantsWhere(where({ subscription: "PAST_DUE" })),
     countTenantsWhere(where({ subscription: "EXPIRED" })),
   ]);
 
-  return { total, active, suspended, paid, trial, pendingPayment, expired };
+  return { total, active, suspended, paid, trial, pendingPayment, pastDue, expired };
 };
 
 export const MAX_TENANT_EXPORT_ROWS = 10_000;
@@ -200,6 +217,7 @@ const formatBranchCard = (branch: BranchCardRecord, now: Date) => {
   const current = subscriptions.find((s) => isLive(s, now)) ?? null;
   const upcoming = subscriptions.find((s) => s.status === "ACTIVE" && s.startsAt > now) ?? null;
   const pending = subscriptions.find((s) => s.status === "PENDING") ?? null;
+  const pastDue = subscriptions.find((s) => s.status === "PAST_DUE") ?? null;
 
   return {
     ...rest,
@@ -208,6 +226,7 @@ const formatBranchCard = (branch: BranchCardRecord, now: Date) => {
       current,
       upcoming,
       pending,
+      pastDue, // period ended unpaid; the branch works until pastDue.graceEndsAt
       mrr: current && current.billingCycle !== "TRIAL"
         ? money(monthlyEquivalent(current.pricePaid, current.billingCycle))
         : "0.00",

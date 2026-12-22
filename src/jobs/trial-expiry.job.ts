@@ -2,17 +2,26 @@ import logger from "../config/logger.js";
 import { AuditAction, AuditEntity } from "../constants/audit-actions.js";
 import {
   closeEndedPaidSubscription,
+  expirePastDueSubscription,
   expireTrialSubscription,
   findEndedPaidSubscriptions,
   findExpiredTrials,
+  findGraceEndedSubscriptions,
+  findLapsedPaidSubscriptions,
+  markSubscriptionPastDue,
 } from "../repositories/subscription.repository.js";
+import { getBillingSettings } from "../repositories/billing-settings.repository.js";
 import { recordAudit } from "../services/audit-log.service.js";
+import { sendDueReminders } from "../services/billing-reminder.service.js";
 
 // Subscription housekeeping, every 15 minutes:
 // 1. Ends free trials whose endsAt has passed.
 // 2. Closes paid periods that are over and were set to cancel at period end,
-//    or that a renewal has already replaced. (A paid period that just ran out
-//    with no renewal is left for overdue handling in billing.)
+//    or that a renewal has already replaced.
+// 3. A paid period that ran out with no renewal becomes PAST_DUE: the branch
+//    keeps working for BillingSettings.graceDays (0 = expires at once).
+// 4. PAST_DUE rows whose grace is over become EXPIRED; the branch INACTIVE.
+// 5. Sends the "ends in N days" reminder e-mails.
 // Runs in-process for now; it is idempotent, so several instances can run it
 // at once. Move to the job scheduler when it exists.
 
@@ -94,6 +103,89 @@ const closeEndedPaidPeriods = async (now: Date): Promise<number> => {
   return closed;
 };
 
+const markLapsedPeriods = async (now: Date) => {
+  let pastDue = 0;
+  let expired = 0;
+  const { graceDays } = await getBillingSettings();
+  const subscriptions = await findLapsedPaidSubscriptions(now, BATCH_SIZE);
+
+  for (const subscription of subscriptions) {
+    try {
+      const status = await markSubscriptionPastDue(
+        subscription.id,
+        subscription.branch.id,
+        subscription.endsAt,
+        graceDays,
+        now
+      );
+
+      if (!status) continue;
+      if (status === "PAST_DUE") pastDue++;
+      else expired++;
+
+      await recordAudit(
+        { actorId: null },
+        {
+          action: status === "PAST_DUE" ? AuditAction.SUBSCRIPTION_PAST_DUE : AuditAction.SUBSCRIPTION_EXPIRED,
+          entity: AuditEntity.SUBSCRIPTION,
+          entityId: subscription.id,
+          branchId: subscription.branch.id,
+          adminId: subscription.branch.adminId,
+          targetLabel: subscription.branch.name,
+          summary:
+            status === "PAST_DUE"
+              ? `${subscription.plan.name} ended unpaid; ${graceDays} grace day(s)`
+              : `${subscription.plan.name} ended unpaid; branch inactive`,
+        }
+      );
+    } catch (error) {
+      logger.error({ err: error, subscriptionId: subscription.id }, "Failed to mark period past due");
+    }
+  }
+
+  return { pastDue, expired };
+};
+
+const expireEndedGrace = async (now: Date): Promise<number> => {
+  let expired = 0;
+  const subscriptions = await findGraceEndedSubscriptions(now, BATCH_SIZE);
+
+  for (const subscription of subscriptions) {
+    try {
+      if (!(await expirePastDueSubscription(subscription.id, subscription.branch.id, now))) continue;
+
+      expired++;
+
+      await recordAudit(
+        { actorId: null },
+        {
+          action: AuditAction.SUBSCRIPTION_EXPIRED,
+          entity: AuditEntity.SUBSCRIPTION,
+          entityId: subscription.id,
+          branchId: subscription.branch.id,
+          adminId: subscription.branch.adminId,
+          targetLabel: subscription.branch.name,
+          summary: `${subscription.plan.name} grace period over; branch inactive`,
+        }
+      );
+    } catch (error) {
+      logger.error({ err: error, subscriptionId: subscription.id }, "Failed to expire past-due subscription");
+    }
+  }
+
+  return expired;
+};
+
+// Each step runs even if an earlier one fails.
+const step = async <T>(name: string, run: () => Promise<T>, fallback: T): Promise<T> => {
+  try {
+    return await run();
+  } catch (error) {
+    logger.error({ err: error, step: name }, "Subscription job step failed");
+    return fallback;
+  }
+};
+
 export const expireTrials = async (): Promise<number> => {
   if (running) return 0;
   running = true;
@@ -102,11 +194,25 @@ export const expireTrials = async (): Promise<number> => {
 
   try {
     const now = new Date();
-    expired = await expireEndedTrials(now);
-    const closed = await closeEndedPaidPeriods(now);
+    expired = await step("trials", () => expireEndedTrials(now), 0);
+    const closed = await step("closePaid", () => closeEndedPaidPeriods(now), 0);
+    const lapsed = await step("pastDue", () => markLapsedPeriods(now), { pastDue: 0, expired: 0 });
+    const graceExpired = await step("grace", () => expireEndedGrace(now), 0);
+    const reminders = await step("reminders", () => sendDueReminders(new Date()), { sent: 0, failed: 0 });
 
-    if (expired > 0 || closed > 0) {
-      logger.info({ expiredTrials: expired, closedPaidPeriods: closed }, "Subscription job finished");
+    if (expired + closed + lapsed.pastDue + lapsed.expired + graceExpired + reminders.sent + reminders.failed > 0) {
+      logger.info(
+        {
+          expiredTrials: expired,
+          closedPaidPeriods: closed,
+          pastDue: lapsed.pastDue,
+          expiredWithoutGrace: lapsed.expired,
+          graceExpired,
+          remindersSent: reminders.sent,
+          remindersFailed: reminders.failed,
+        },
+        "Subscription job finished"
+      );
     }
   } catch (error) {
     logger.error({ err: error }, "Subscription job failed");

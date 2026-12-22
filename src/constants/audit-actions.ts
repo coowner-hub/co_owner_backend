@@ -26,6 +26,8 @@ export enum AuditAction {
   SUBSCRIPTION_CANCEL_SCHEDULED = "SUBSCRIPTION_CANCEL_SCHEDULED",
   SUBSCRIPTION_RESUMED = "SUBSCRIPTION_RESUMED",
   SUBSCRIPTION_ENDED = "SUBSCRIPTION_ENDED", // system action, no staff actor
+  SUBSCRIPTION_PAST_DUE = "SUBSCRIPTION_PAST_DUE", // system: period ended unpaid, grace started
+  SUBSCRIPTION_EXPIRED = "SUBSCRIPTION_EXPIRED", // system: grace over, branch inactive
 
   // Branches
   BRANCH_CREATED = "BRANCH_CREATED",
@@ -36,6 +38,13 @@ export enum AuditAction {
   // Payments
   PAYMENT_VERIFIED = "PAYMENT_VERIFIED",
   PAYMENT_REJECTED = "PAYMENT_REJECTED",
+
+  // Billing and collections
+  PAYMENT_REFUNDED = "PAYMENT_REFUNDED",
+  INVOICE_ISSUED = "INVOICE_ISSUED",
+  BILLING_REMINDER_SENT = "BILLING_REMINDER_SENT",
+  BILLING_SETTINGS_UPDATED = "BILLING_SETTINGS_UPDATED",
+  PAYMENTS_EXPORTED = "PAYMENTS_EXPORTED",
 
   // Plans and free trial
   PLAN_CREATED = "PLAN_CREATED",
@@ -88,12 +97,19 @@ export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
   SUBSCRIPTION_CANCEL_SCHEDULED: "Cancellation scheduled",
   SUBSCRIPTION_RESUMED: "Subscription resumed",
   SUBSCRIPTION_ENDED: "Subscription ended",
+  SUBSCRIPTION_PAST_DUE: "Payment overdue",
+  SUBSCRIPTION_EXPIRED: "Subscription expired",
   BRANCH_CREATED: "Branch created",
   BRANCH_UPDATED: "Branch updated",
   BRANCH_SUSPENDED: "Branch suspended",
   BRANCH_ACTIVATED: "Branch activated",
   PAYMENT_VERIFIED: "Payment verified",
   PAYMENT_REJECTED: "Payment rejected",
+  PAYMENT_REFUNDED: "Refund",
+  INVOICE_ISSUED: "Invoice issued",
+  BILLING_REMINDER_SENT: "Reminder sent",
+  BILLING_SETTINGS_UPDATED: "Billing settings changed",
+  PAYMENTS_EXPORTED: "Payments export",
   PLAN_CREATED: "Plan created",
   PLAN_UPDATED: "Plan updated",
   PLAN_ARCHIVED: "Plan archived",
@@ -124,6 +140,8 @@ export enum AuditEntity {
   SUBSCRIPTION = "Subscription",
   PLAN = "Plan",
   TRIAL_SETTINGS = "TrialSettings",
+  BILLING_SETTINGS = "BillingSettings",
+  INVOICE = "Invoice",
   INDUSTRY = "Industry",
   TENANT_NOTE = "TenantNote",
   FEATURE_FLAG = "FeatureFlag",

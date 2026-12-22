@@ -3,6 +3,7 @@ import prisma from "../config/db.js";
 import ConflictError from "../utils/errors/conflict-error.js";
 import NotFoundError from "../utils/errors/not-found-error.js";
 import { activateSubscription, addBillingCycle } from "./subscription.repository.js";
+import { issueInvoicesForSubscription } from "./invoice.repository.js";
 
 export const findPendingPayments = async () => {
   return prisma.subscriptionPayment.findMany({
@@ -176,6 +177,8 @@ export const verifyPayment = async (
         status: "ACTIVE",
       },
     });
+
+    await issueInvoicesForSubscription(tx, subscription.id);
 
     return {
       payment: updatedPayment,

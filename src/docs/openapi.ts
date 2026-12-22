@@ -77,6 +77,19 @@ import {
   tenantPaymentsQuerySchema,
   tenantStatusSchema,
 } from "../schemas/super-admin.tenant.schema.js";
+import {
+  billingBranchIdParamSchema,
+  billingPaymentExportQuerySchema,
+  billingPaymentIdParamSchema,
+  billingPaymentListQuerySchema,
+  duesQuerySchema,
+  invoiceIdParamSchema,
+  invoiceListQuerySchema,
+  refundPaymentSchema,
+  reminderListQuerySchema,
+  sendReminderSchema,
+  updateBillingSettingsSchema,
+} from "../schemas/billing.schema.js";
 import { PermissionArea, PermissionLevel } from "../constants/permissions.js";
 import { AuditAction } from "../constants/audit-actions.js";
 import { PlatformRole, Role, UserStatus } from "../../generated/prisma/enums.js";
@@ -483,7 +496,8 @@ const componentSchemas: Record<string, JsonSchema> = {
       state: nullable({ type: "string" }),
       branchCount: { type: "integer" },
       activeBranchCount: { type: "integer" },
-      subscriptionState: { type: "string", enum: ["PAID", "TRIAL", "PENDING_PAYMENT", "EXPIRED"] },
+      subscriptionState: { type: "string", enum: ["PAID", "TRIAL", "PAST_DUE", "PENDING_PAYMENT", "EXPIRED"] },
+      pastDueBranches: { type: "integer", description: "Branches whose paid period ended unpaid (in grace)" },
       plans: { type: "array", items: { type: "object", properties: { code: { type: "string" }, name: { type: "string" } } } },
       mrr: { type: "string", example: "1499.00", description: "Monthly recurring revenue; yearly plans count as price / 12" },
       trialEndsAt: nullable(dateTime),
@@ -493,20 +507,21 @@ const componentSchemas: Record<string, JsonSchema> = {
   TenantSummary: {
     type: "object",
     properties: Object.fromEntries(
-      ["total", "active", "suspended", "paid", "trial", "pendingPayment", "expired"].map((key) => [key, { type: "integer" }])
+      ["total", "active", "suspended", "paid", "trial", "pendingPayment", "pastDue", "expired"].map((key) => [key, { type: "integer" }])
     ),
   },
   BranchSubscriptionRow: {
     type: "object",
     properties: {
       id: { type: "string" },
-      status: { type: "string", enum: ["PENDING", "TRIAL", "ACTIVE", "EXPIRED", "CANCELLED", "SUSPENDED"] },
+      status: { type: "string", enum: ["PENDING", "TRIAL", "ACTIVE", "PAST_DUE", "EXPIRED", "CANCELLED", "SUSPENDED"] },
       billingCycle: { type: "string", enum: ["MONTHLY", "YEARLY", "TRIAL"] },
       changeType: { type: "string", enum: ["NEW", "TRIAL_CONVERSION", "UPGRADE", "DOWNGRADE", "CYCLE_CHANGE", "RENEWAL"] },
       pricePaid: { type: "string" },
       startsAt: dateTime,
       endsAt: dateTime,
       cancelAtPeriodEnd: { type: "boolean" },
+      graceEndsAt: nullable({ ...dateTime, description: "PAST_DUE only: the branch works until this time" }),
       plan: { $ref: "#/components/schemas/PlanRef" },
       scheduledPlan: nullable({ $ref: "#/components/schemas/PlanRef" }),
       scheduledBillingCycle: nullable({ type: "string", enum: ["MONTHLY", "YEARLY"] }),
@@ -529,6 +544,7 @@ const componentSchemas: Record<string, JsonSchema> = {
           current: nullable({ $ref: "#/components/schemas/BranchSubscriptionRow" }),
           upcoming: nullable({ $ref: "#/components/schemas/BranchSubscriptionRow" }),
           pending: nullable({ $ref: "#/components/schemas/BranchSubscriptionRow" }),
+          pastDue: nullable({ $ref: "#/components/schemas/BranchSubscriptionRow" }),
           mrr: { type: "string" },
         },
       },
@@ -573,7 +589,20 @@ const componentSchemas: Record<string, JsonSchema> = {
       billingCycle: { type: "string", enum: ["MONTHLY", "YEARLY"] },
       price: { type: "string", description: "Full price of one new period" },
       prorationCredit: { type: "string", description: "Unused value of the current period, taken off the price" },
-      amountDue: { type: "string", description: "What must be paid now (0 when scheduled)" },
+      amountDue: { type: "string", description: "Due now before tax (0 when scheduled)" },
+      tax: {
+        type: "object",
+        properties: {
+          type: nullable({ type: "string", enum: ["CGST_SGST", "IGST"] }),
+          rate: { type: "string" },
+          cgst: { type: "string" },
+          sgst: { type: "string" },
+          igst: { type: "string" },
+          amount: { type: "string" },
+        },
+      },
+      totalDue: { type: "string", description: "What the tenant pays: amountDue + tax" },
+      pastDue: nullable({ ...anyObject, description: "The lapsed period, when paying during grace" }),
       startsAt: dateTime,
       endsAt: dateTime,
       note: { type: "string" },
@@ -586,6 +615,133 @@ const componentSchemas: Record<string, JsonSchema> = {
       body: { type: "string" },
       createdAt: dateTime,
       author: { type: "object", properties: { id: { type: "string" }, name: { type: "string" }, platformRole: nullable(enumOf(PlatformRole)) } },
+    },
+  },
+  BillingSettings: {
+    type: "object",
+    properties: {
+      graceDays: { type: "integer", minimum: 0, maximum: 30 },
+      reminderDaysBefore: { type: "array", items: { type: "integer" }, example: [7, 3, 1] },
+      remindersEnabled: { type: "boolean" },
+      taxEnabled: { type: "boolean" },
+      taxRate: { type: "string", example: "18" },
+      sacCode: nullable({ type: "string" }),
+      legalName: nullable({ type: "string" }),
+      gstin: nullable({ type: "string" }),
+      pan: nullable({ type: "string" }),
+      addressLine: nullable({ type: "string" }),
+      city: nullable({ type: "string" }),
+      state: nullable({ type: "string" }),
+      pincode: nullable({ type: "string" }),
+      email: nullable({ type: "string" }),
+      phone: nullable({ type: "string" }),
+      invoicePrefix: { type: "string", example: "KO" },
+      invoiceFooter: nullable({ type: "string" }),
+      nextInvoiceSequence: { type: "integer", description: "Number the next invoice gets" },
+      updatedAt: dateTime,
+    },
+  },
+  BillingSummary: {
+    type: "object",
+    properties: {
+      currency: { type: "string" },
+      month: { type: "object", properties: { from: dateTime, to: dateTime } },
+      collected: { type: "object", properties: { count: { type: "integer" }, amount: { type: "string" }, tax: { type: "string" } } },
+      refunded: { type: "object", properties: { count: { type: "integer" }, amount: { type: "string" } } },
+      net: { type: "string" },
+      mrr: { type: "string" },
+      arr: { type: "string" },
+      payingBranches: { type: "integer" },
+      pendingVerification: { type: "object", properties: { count: { type: "integer" }, amount: { type: "string" } } },
+      dueIn7Days: { type: "integer" },
+      trialsEndingIn7Days: { type: "integer" },
+      pastDue: { type: "integer" },
+      expiredLast30Days: { type: "integer" },
+    },
+  },
+  DueRow: {
+    type: "object",
+    properties: {
+      state: { type: "string", enum: ["DUE_SOON", "TRIAL_ENDING", "PAST_DUE", "EXPIRED"] },
+      subscription: anyObject,
+      daysLeft: { type: "integer", description: "Days to endsAt (graceEndsAt for PAST_DUE); negative = days since" },
+      renewal: nullable({
+        type: "object",
+        description: "What renewing costs now (scheduled plan if any). null for trials",
+        properties: {
+          plan: anyObject,
+          billingCycle: { type: "string" },
+          currency: { type: "string" },
+          price: { type: "string" },
+          tax: { type: "string" },
+          total: { type: "string" },
+        },
+      }),
+      branch: anyObject,
+      tenant: anyObject,
+      lastReminder: nullable(anyObject),
+    },
+  },
+  BillingPayment: {
+    type: "object",
+    properties: {
+      id: { type: "string" },
+      amount: { type: "string", description: "Total charged, tax included" },
+      taxableAmount: nullable({ type: "string" }),
+      taxAmount: { type: "string" },
+      refundedAmount: { type: "string" },
+      netAmount: { type: "string" },
+      currency: { type: "string" },
+      method: { type: "string" },
+      status: { type: "string", enum: ["PENDING", "SUCCESS", "FAILED", "REFUNDED", "PARTIALLY_REFUNDED"] },
+      referenceNo: nullable({ type: "string" }),
+      invoiceNumber: nullable({ type: "string" }),
+      invoiceId: nullable({ type: "string" }),
+      paidAt: nullable(dateTime),
+      createdAt: dateTime,
+      subscription: anyObject,
+      branch: anyObject,
+      tenant: anyObject,
+    },
+  },
+  Invoice: {
+    type: "object",
+    properties: {
+      id: { type: "string" },
+      invoiceNumber: { type: "string", example: "KO/2026-27/00001" },
+      issuedAt: dateTime,
+      currency: { type: "string" },
+      seller: anyObject,
+      buyer: anyObject,
+      lines: { type: "array", items: anyObject },
+      subtotal: { type: "string" },
+      credit: { type: "string" },
+      taxableAmount: { type: "string" },
+      taxType: nullable({ type: "string", enum: ["CGST_SGST", "IGST"] }),
+      taxRate: { type: "string" },
+      cgst: { type: "string" },
+      sgst: { type: "string" },
+      igst: { type: "string" },
+      total: { type: "string" },
+      payment: anyObject,
+    },
+  },
+  BillingReminder: {
+    type: "object",
+    properties: {
+      id: { type: "string" },
+      kind: { type: "string", enum: ["DUE_SOON", "TRIAL_ENDING", "PAST_DUE", "EXPIRED"] },
+      trigger: { type: "string", enum: ["AUTO", "MANUAL"] },
+      channel: { type: "string", enum: ["EMAIL", "WHATSAPP"] },
+      daysBefore: nullable({ type: "integer" }),
+      recipient: { type: "string" },
+      status: { type: "string", enum: ["SENT", "FAILED"] },
+      error: nullable({ type: "string" }),
+      attempts: { type: "integer" },
+      createdAt: dateTime,
+      branch: anyObject,
+      admin: anyObject,
+      sentBy: nullable(anyObject),
     },
   },
   AuditLogFilters: {
@@ -637,6 +793,7 @@ interface Operation {
   data?: JsonSchema; // schema of `data` in the success envelope
   paginated?: boolean;
   csv?: boolean; // responds with a CSV file instead of JSON
+  pdf?: boolean; // responds with a PDF file
   setsCookie?: boolean;
   deprecated?: boolean;
 }
@@ -682,7 +839,12 @@ const buildOperation = (op: Operation) => {
           description: "CSV file download",
           content: { "text/csv": { schema: { type: "string" } } },
         }
-      : {
+      : op.pdf
+        ? {
+            description: "PDF file",
+            content: { "application/pdf": { schema: { type: "string", format: "binary" } } },
+          }
+        : {
           description: "Success",
           ...(op.setsCookie && {
             headers: {
@@ -741,6 +903,8 @@ const IND_TAG = "Industries and feature flags";
 const TENANTS_PATH = "/api/v1/super-admin/tenants";
 const TEN_TAG = "Tenants";
 const SUB_TAG = "Branch subscriptions";
+const BILLING_PATH = "/api/v1/super-admin/billing";
+const BIL_TAG = "Billing and collections";
 const TENANT_BRANCH = `${TENANTS_PATH}/branches/:branchId`;
 const PAYMENT_CHOICE_NOTE =
   "When money is due, send `paymentStatus` (SUCCESS = already received, PENDING = goes to the pending-payments list for verification) and `paymentMethod`.";
@@ -1096,7 +1260,7 @@ const operations: Operation[] = [
   {
     method: "get", path: TENANTS_PATH, tag: TEN_TAG, auth: P(TENANTS, VIEW),
     summary: "List tenants (search, filters, sort)",
-    description: "`search` matches owner name, business name, email or phone. `subscription`: PAID, TRIAL, PENDING_PAYMENT or EXPIRED (no branch has a running plan or trial).",
+    description: "`search` matches owner name, business name, email or phone. `subscription`: PAID, TRIAL, PENDING_PAYMENT, PAST_DUE (a branch in its grace days) or EXPIRED (no branch has a running plan, trial or grace).",
     query: tenantListQuerySchema, data: { type: "array", items: ref("TenantRow") }, paginated: true,
   },
   {
@@ -1231,7 +1395,7 @@ const operations: Operation[] = [
   {
     method: "post", path: `${TENANT_BRANCH}/subscription/renew`, tag: SUB_TAG, auth: P(BILLING, EDIT),
     summary: "Pay for the next period",
-    description: `Uses the scheduled plan if there is one, otherwise the current plan at today's price. Starts when the current period ends (or now if it already ended). A trial is not renewed: use change. ${PAYMENT_CHOICE_NOTE} Audited as \`SUBSCRIPTION_RENEWED\`.`,
+    description: `Uses the scheduled plan if there is one, otherwise the current plan at today's price. Starts when the current period ends; during grace (PAST_DUE) it starts where the lapsed period ended, so the grace days are paid for; after that, now. GST (if enabled) is added to the payment. A trial is not renewed: use change. ${PAYMENT_CHOICE_NOTE} Audited as \`SUBSCRIPTION_RENEWED\`.`,
     params: tenantBranchIdParamSchema, body: renewSubscriptionSchema, data: anyObject,
   },
   {
@@ -1243,7 +1407,7 @@ const operations: Operation[] = [
   {
     method: "post", path: `${TENANT_BRANCH}/subscription/cancel`, tag: SUB_TAG, auth: P(BILLING, FULL),
     summary: "Cancel a branch subscription",
-    description: "`when: NOW` ends the current period, any prepaid renewal and any pending payment at once, and makes the branch inactive (no refund). `when: PERIOD_END` keeps access until the period ends. Audited as `SUBSCRIPTION_CANCELLED` or `SUBSCRIPTION_CANCEL_SCHEDULED`.",
+    description: "`when: NOW` ends the current period, any prepaid renewal, any grace period and any pending payment at once, and makes the branch inactive (no refund). `when: PERIOD_END` keeps access until the period ends. Audited as `SUBSCRIPTION_CANCELLED` or `SUBSCRIPTION_CANCEL_SCHEDULED`.",
     params: tenantBranchIdParamSchema, body: cancelSubscriptionSchema, data: anyObject,
   },
   {
@@ -1251,6 +1415,102 @@ const operations: Operation[] = [
     summary: "Undo a cancel-at-period-end",
     description: "Audited as `SUBSCRIPTION_RESUMED`.",
     params: tenantBranchIdParamSchema, data: anyObject,
+  },
+
+  // ---- Billing and collections ----
+  {
+    method: "get", path: `${BILLING_PATH}/summary`, tag: BIL_TAG, auth: P(BILLING, VIEW),
+    summary: "Collections screen cards",
+    description: "Collected, refunded and net for the current month (India time), MRR/ARR before tax, payments waiting for verification, and counts of branches due in 7 days, trials ending in 7 days, past due, and expired in the last 30 days.",
+    data: ref("BillingSummary"),
+  },
+  {
+    method: "get", path: `${BILLING_PATH}/dues`, tag: BIL_TAG, auth: P(BILLING, VIEW),
+    summary: "Branches to collect from",
+    description: [
+      "`state` (default DUE_SOON):",
+      "- **DUE_SOON**: paid period ends within `days` (default 7) and is not renewed yet.",
+      "- **TRIAL_ENDING**: trial ends within `days` (default 7) and is not converted yet.",
+      "- **PAST_DUE**: period ended unpaid; the branch works until `subscription.graceEndsAt`.",
+      "- **EXPIRED**: grace over, branch inactive. `days` limits to the last N days.",
+      "",
+      "`renewal` is what renewing costs now, tax included. Renew with `POST /tenants/branches/:branchId/subscription/renew`.",
+    ].join("\n"),
+    query: duesQuerySchema, data: { type: "array", items: ref("DueRow") }, paginated: true,
+  },
+  {
+    method: "get", path: `${BILLING_PATH}/settings`, tag: BIL_TAG, auth: P(BILLING, VIEW),
+    summary: "Billing settings (grace days, reminders, GST, invoice details)",
+    data: ref("BillingSettings"),
+  },
+  {
+    method: "put", path: `${BILLING_PATH}/settings`, tag: BIL_TAG, auth: P(BILLING, FULL),
+    summary: "Update billing settings",
+    description: [
+      "Send only the fields to change.",
+      "- `graceDays` 0-30: days a branch keeps working after its period ends unpaid. 0 = inactive at once.",
+      "- `reminderDaysBefore`: e-mail reminders N days before a period or trial ends (max 5 values).",
+      "- `taxEnabled`: adds `taxRate`% GST on top of plan prices. Needs `legalName`, `gstin` and `state`. Same state as the buyer: CGST + SGST; otherwise IGST.",
+      "- Changes apply to new payments and invoices only. Audited as `BILLING_SETTINGS_UPDATED`.",
+    ].join("\n"),
+    body: updateBillingSettingsSchema, data: ref("BillingSettings"),
+  },
+  {
+    method: "get", path: `${BILLING_PATH}/payments`, tag: BIL_TAG, auth: P(BILLING, VIEW),
+    summary: "All payments",
+    description: "`search` matches reference, invoice number, branch, owner name/e-mail or business name. `from`/`to` filter on the creation date.",
+    query: billingPaymentListQuerySchema, data: { type: "array", items: ref("BillingPayment") }, paginated: true,
+  },
+  {
+    method: "get", path: `${BILLING_PATH}/payments/export`, tag: BIL_TAG, auth: P(BILLING, VIEW),
+    summary: "Export payments as CSV (max 10,000 rows)",
+    description: "Same filters as the list. Audited as `PAYMENTS_EXPORTED`.",
+    query: billingPaymentExportQuerySchema, csv: true,
+  },
+  {
+    method: "get", path: `${BILLING_PATH}/payments/:paymentId`, tag: BIL_TAG, auth: P(BILLING, VIEW),
+    summary: "Payment detail with its invoice and refunds",
+    params: billingPaymentIdParamSchema, data: anyObject,
+  },
+  {
+    method: "post", path: `${BILLING_PATH}/payments/:paymentId/refund`, tag: BIL_TAG, auth: P(BILLING, FULL),
+    summary: "Record a refund (full or partial)",
+    description: "Records money returned by hand; no money moves here. Leave `amount` out to refund the rest. A **full** refund also cancels the subscription it paid for if that is still running, waiting or in grace, and the branch becomes inactive if nothing else is running. Audited as `PAYMENT_REFUNDED`.",
+    params: billingPaymentIdParamSchema, body: refundPaymentSchema, status: 201, data: anyObject,
+  },
+  {
+    method: "post", path: `${BILLING_PATH}/payments/:paymentId/invoice`, tag: BIL_TAG, auth: P(BILLING, EDIT),
+    summary: "Issue the invoice of an older paid payment",
+    description: "New payments are invoiced automatically when they succeed. Use this for payments made before billing existed. 409 if it already has one. Audited as `INVOICE_ISSUED`.",
+    params: billingPaymentIdParamSchema, status: 201, data: ref("Invoice"),
+  },
+  {
+    method: "get", path: `${BILLING_PATH}/invoices`, tag: BIL_TAG, auth: P(BILLING, VIEW),
+    summary: "List invoices",
+    description: "`search` matches invoice number, branch, owner or business name. `from`/`to` filter on the issue date.",
+    query: invoiceListQuerySchema, data: { type: "array", items: anyObject }, paginated: true,
+  },
+  {
+    method: "get", path: `${BILLING_PATH}/invoices/:invoiceId`, tag: BIL_TAG, auth: P(BILLING, VIEW),
+    summary: "Invoice detail",
+    params: invoiceIdParamSchema, data: ref("Invoice"),
+  },
+  {
+    method: "get", path: `${BILLING_PATH}/invoices/:invoiceId/pdf`, tag: BIL_TAG, auth: P(BILLING, VIEW),
+    summary: "Download the invoice as PDF",
+    description: "Add `?download=false` to open it in the browser instead of downloading.",
+    params: invoiceIdParamSchema, pdf: true,
+  },
+  {
+    method: "get", path: `${BILLING_PATH}/reminders`, tag: BIL_TAG, auth: P(BILLING, VIEW),
+    summary: "Reminder history (automatic and manual)",
+    query: reminderListQuerySchema, data: { type: "array", items: ref("BillingReminder") }, paginated: true,
+  },
+  {
+    method: "post", path: `${BILLING_PATH}/branches/:branchId/remind`, tag: BIL_TAG, auth: P(BILLING, EDIT),
+    summary: "Send a payment reminder e-mail now",
+    description: "Picks the message from the branch's state: trial ending, renewal due, overdue (in grace) or inactive. 409 if the branch has already renewed or nothing applies. 502 if the e-mail could not be sent (the attempt is still logged). Audited as `BILLING_REMINDER_SENT`.",
+    params: billingBranchIdParamSchema, body: sendReminderSchema, status: 201, data: ref("BillingReminder"),
   },
 
   // ---- Staff and roles ----
@@ -1353,6 +1613,7 @@ export const buildOpenApiDocument = () => ({
     { name: "Tenants", description: "Tenants (salon owners), their branches, notes and activity. Use these instead of the legacy `/admins` routes." },
     { name: "Branch subscriptions", description: "Plan changes, renewals, trial extensions and cancellations for one branch." },
     { name: "Payments" },
+    { name: "Billing and collections", description: "Dues, payments, refunds, invoices (PDF), reminders and billing settings." },
     { name: "Plans and free trial", description: "Plans are subscribed to per branch, billed monthly or yearly." },
     { name: "Industries and feature flags", description: "Industry packs and the per-plan / per-industry feature matrix." },
     { name: "Staff and roles" },

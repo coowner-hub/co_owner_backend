@@ -79,6 +79,7 @@ Each feature is split into layers. The file names follow the pattern `<entity>.<
   - **current:** ACTIVE or TRIAL, with `startsAt <= now < endsAt`. Use `liveSubscriptionWhere`.
   - **upcoming:** a prepaid renewal, ACTIVE with `startsAt` in the future.
   - **pending:** a PENDING row waiting for payment.
+  - **pastDue:** a paid period that ended unpaid (PAST_DUE) and is in its grace days.
   - **latest:** the most recent row of any status.
   
   A branch has at most one upcoming row and one pending row; the service checks this and returns 409.
@@ -86,9 +87,11 @@ Each feature is split into layers. The file names follow the pattern `<entity>.<
   - A row whose `startsAt` is at or after the previous row's end is a renewal. It waits for the previous row to end.
   - Any other row starts now and ends the previous one: a trial becomes EXPIRED, a paid row becomes CANCELLED.
   
+  - After a PAST_DUE row, the new row starts where the lapsed period ended (`resumeStart`), so grace days are paid for, and the lapsed row becomes EXPIRED.
+  
   Rejecting the only payment of a PENDING row cancels that row.
 - Plan-change rules:
-  - Upgrades and trial-to-paid conversions start now. The unused value of the current period (`prorationCredit`) is taken off the payment. There are no refunds.
+  - Upgrades and trial-to-paid conversions start now. The unused value of the current period (`prorationCredit`) is taken off the payment. Plan changes never refund; refunds are recorded separately (see Billing).
   - Downgrades and monthly/yearly switches are scheduled by default (`scheduledPlanId`, `scheduledBillingCycle`). The next renewal uses the scheduled plan.
   - Renewals charge the plan's price at renewal time.
   - A trial can last at most 60 days in total (`TRIAL_MAX_TOTAL_DAYS`).
@@ -96,8 +99,25 @@ Each feature is split into layers. The file names follow the pattern `<entity>.<
 - [src/jobs/trial-expiry.job.ts](src/jobs/trial-expiry.job.ts) runs in-process every 15 minutes:
   - It expires trials whose `endsAt` has passed and deactivates the branch unless the branch has a paid ACTIVE subscription.
   - It closes paid periods that are over and were set to `cancelAtPeriodEnd` (status CANCELLED) or already replaced by a renewal (status EXPIRED).
-  - A paid period that runs out with no renewal is left alone. Overdue handling belongs to billing (step 5).
+  - A paid period that runs out with no renewal becomes PAST_DUE with `graceEndsAt = endsAt + graceDays`; the branch stays ACTIVE. With 0 grace days it becomes EXPIRED at once.
+  - PAST_DUE rows past `graceEndsAt` become EXPIRED and the branch INACTIVE.
+  - It sends the automatic reminder e-mails. Each step is isolated, so one failing does not stop the others.
+  - **The developer's dev server runs this job too**, against the same database, and sends real e-mails through the configured SMTP account. Tests that create subscriptions ending within 7 days should set `BillingSettings.remindersEnabled = false` while they run and stub `transporter.sendMail` (run the API in-process).
 - Migrations that rename or convert columns are written by hand, because `prisma migrate dev` cannot run non-interactively when data would be lost. Use `npx prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --script --config prisma7.config.ts` to get the generated SQL, edit it, then run `prisma migrate deploy`.
+
+### Billing and collections
+
+- Routes are under `/api/v1/super-admin/billing` (permission area BILLING): `summary`, `dues`, `payments` (list, export, detail, `refund`, `invoice`), `invoices` (list, detail, `pdf`), `reminders`, `branches/:branchId/remind` and `settings`. The older `/super-admin/payments` routes (pending list, verify, reject) stay unchanged.
+- `BillingSettings` is a single row (id = 1): `graceDays` (0-30), `reminderDaysBefore` (default [7, 3, 1]), `remindersEnabled`, GST settings, the seller's details printed on invoices, and the invoice number counter. Read it through `getBillingSettings`, which creates the row if it's missing.
+- `accessSubscriptionWhere` (live OR in grace) decides whether a branch may work. Use it, not `liveSubscriptionWhere`, for access checks such as feature flags or reactivating a branch. `liveSubscriptionWhere` stays the "current paid period or trial" for billing logic and MRR.
+- **GST:** plan prices exclude tax. When `taxEnabled`, `taxRate`% is added when the payment row is created (`createSubscriptionForBranch` via `taxForBranch`): `amount` is the total, and `taxableAmount` and `taxAmount` are the split. A buyer in the seller's state (branch state, else the tenant's) pays CGST + SGST; otherwise IGST. All calculations are in [src/utils/billing-tax.ts](src/utils/billing-tax.ts). Enabling tax needs the seller's `legalName`, `gstin` and `state`. Plan-change and renewal amounts in services are before tax.
+- **Invoices** are issued automatically by `issueInvoicesForSubscription` (in `activateSubscription`, in `createSubscriptionForBranch` for rows that start ACTIVE, and on the legacy verify path), one per SUCCESS payment. They copy the seller and buyer details, so later edits don't change them. Numbers look like `KO/2026-27/00001`: prefix, Indian financial year, and a global running sequence that is never reused. PDFs are rendered on demand with `pdfkit` ([src/services/invoice-pdf.service.ts](src/services/invoice-pdf.service.ts)) using built-in Helvetica, so amounts are written as "INR" with no rupee sign. Payments made before billing existed get an invoice through `POST /billing/payments/:id/invoice`.
+- **Refunds** are only recorded; money is returned by hand. `refundedAmount` on the payment tracks the total, and the status becomes PARTIALLY_REFUNDED or REFUNDED. A full refund cancels the subscription it paid for if that is still running, upcoming, pending or in grace. Payment states that count as paid: `PAID_PAYMENT_STATUSES` in [src/repositories/invoice.repository.ts](src/repositories/invoice.repository.ts). There are no GST credit notes yet.
+- **Reminders** are e-mail only (WhatsApp comes with messaging) and logged in `BillingReminder`:
+  - Automatic ones are unique per (subscription, channel, `daysBefore`). A failed one is retried up to 3 times.
+  - `reminderDayFor` picks the smallest configured day that is at least the days left, so a branch never gets the 7-day, 3-day and 1-day reminders all at once.
+  - Manual ones (`/remind`) choose TRIAL_ENDING, DUE_SOON, PAST_DUE or EXPIRED from the branch state. A failed send returns 502 but is still logged.
+- When grace ends, the branch is INACTIVE but staff can still log in. The tenant app (not built yet) should show "renew to continue" and let the owner renew.
 
 ### Industries and feature flags
 
@@ -106,7 +126,7 @@ Each feature is split into layers. The file names follow the pattern `<entity>.<
 - `evaluateFlag` in [src/services/feature-flag.service.ts](src/services/feature-flag.service.ts) is the only resolver. It checks in this order:
   1. An archived flag is off.
   2. A tenant override wins.
-  3. With no ACTIVE or TRIAL subscription, the flag is off.
+  3. With no running subscription, trial or grace period (`accessSubscriptionWhere`), the flag is off.
   4. The plan cell AND the industry cell must both be on.
   5. Rollout: the bucket `sha256(key:adminId) % 100` must be below `rolloutPercent`.
 - Because both cells fall back to the same default, a plan-gated flag uses `defaultEnabled: true` with explicit "off" rules for the plans that don't include it.

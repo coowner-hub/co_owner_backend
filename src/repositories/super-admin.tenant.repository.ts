@@ -3,7 +3,8 @@ import { UserRole } from "../constants/roles.js";
 import type { Prisma } from "../../generated/prisma/client.js";
 import type { TenantExportQuery, TenantListQuery } from "../schemas/super-admin.tenant.schema.js";
 import { industrySummarySelect } from "./industry.repository.js";
-import { liveSubscriptionWhere } from "./subscription.repository.js";
+import { accessSubscriptionWhere, inGraceWhere, liveSubscriptionWhere } from "./subscription.repository.js";
+import { PAID_PAYMENT_STATUSES } from "./invoice.repository.js";
 
 // ---- Filters ----
 
@@ -79,9 +80,14 @@ export const buildTenantWhere = (query: TenantExportQuery, now: Date): Prisma.Us
         },
       });
       break;
+    case "PAST_DUE":
+      and.push({
+        ownedBranches: { some: { ...notDeletedBranch, subscriptions: { some: inGraceWhere(now) } } },
+      });
+      break;
     case "EXPIRED":
       and.push({
-        ownedBranches: { none: { ...notDeletedBranch, subscriptions: { some: live } } },
+        ownedBranches: { none: { ...notDeletedBranch, subscriptions: { some: accessSubscriptionWhere(now) } } },
       });
       break;
   }
@@ -118,13 +124,16 @@ const tenantRowSelect = (now: Date) =>
         id: true,
         status: true,
         subscriptions: {
-          where: { OR: [liveSubscriptionWhere(now), { payments: { some: { status: "PENDING" } } }] },
+          where: {
+            OR: [liveSubscriptionWhere(now), inGraceWhere(now), { payments: { some: { status: "PENDING" } } }],
+          },
           select: {
             status: true,
             billingCycle: true,
             pricePaid: true,
             startsAt: true,
             endsAt: true,
+            graceEndsAt: true,
             plan: { select: { code: true, name: true } },
             payments: { where: { status: "PENDING" }, select: { id: true } },
           },
@@ -192,6 +201,7 @@ const branchCardSelect = (now: Date) =>
           liveSubscriptionWhere(now),
           { status: "ACTIVE", startsAt: { gt: now } },
           { status: "PENDING" },
+          { status: "PAST_DUE" },
         ],
       },
       orderBy: { startsAt: "asc" },
@@ -204,6 +214,7 @@ const branchCardSelect = (now: Date) =>
         startsAt: true,
         endsAt: true,
         cancelAtPeriodEnd: true,
+        graceEndsAt: true,
         scheduledBillingCycle: true,
         plan: { select: { id: true, code: true, name: true, currency: true } },
         scheduledPlan: { select: { id: true, code: true, name: true } },
@@ -267,12 +278,13 @@ export const findTenantById = async (adminId: string) => {
 };
 
 export const sumTenantPaidAmount = async (adminId: string) => {
+  // Net of refunds.
   const result = await prisma.subscriptionPayment.aggregate({
-    where: { status: "SUCCESS", subscription: { branch: { adminId } } },
-    _sum: { amount: true },
+    where: { status: { in: [...PAID_PAYMENT_STATUSES] }, subscription: { branch: { adminId } } },
+    _sum: { amount: true, refundedAmount: true },
   });
 
-  return result._sum.amount;
+  return result._sum.amount?.sub(result._sum.refundedAmount ?? 0) ?? null;
 };
 
 export const tenantHasUsedTrial = async (adminId: string) =>
@@ -436,7 +448,7 @@ export const createTenantNote = async (adminId: string, authorId: string, body: 
 
 export const findTenantPayments = async (
   adminId: string,
-  status: "PENDING" | "SUCCESS" | "FAILED" | "REFUNDED" | undefined,
+  status: "PENDING" | "SUCCESS" | "FAILED" | "REFUNDED" | "PARTIALLY_REFUNDED" | undefined,
   skip: number,
   take: number
 ) => {
@@ -454,10 +466,14 @@ export const findTenantPayments = async (
       select: {
         id: true,
         amount: true,
+        taxableAmount: true,
+        taxAmount: true,
+        refundedAmount: true,
         currency: true,
         method: true,
         status: true,
         invoiceNumber: true,
+        invoice: { select: { id: true } },
         referenceNo: true,
         notes: true,
         paidAt: true,
@@ -492,5 +508,6 @@ export const setBranchStatus = async (branchId: string, status: "ACTIVE" | "INAC
   });
 };
 
+// Rows that let the branch work now (running period, trial or grace).
 export const countLiveSubscriptions = (branchId: string, now: Date) =>
-  prisma.subscription.count({ where: { branchId, ...liveSubscriptionWhere(now) } });
+  prisma.subscription.count({ where: { branchId, ...accessSubscriptionWhere(now) } });

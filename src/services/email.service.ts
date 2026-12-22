@@ -70,3 +70,16 @@ CO OWNER Team
     `,
   });
 };
+
+// ---- Billing ----
+
+export interface BillingEmail {
+  to: string;
+  subject: string;
+  text: string;
+  html: string;
+}
+
+export const sendBillingEmail = async ({ to, subject, text, html }: BillingEmail): Promise<void> => {
+  await transporter.sendMail({ from: envConfig.MAIL_FROM, to, subject, text, html });
+};

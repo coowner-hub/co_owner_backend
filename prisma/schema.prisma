@@ -66,6 +66,7 @@ enum SubscriptionStatus {
   PENDING   // created, payment not confirmed
   TRIAL     // free trial, ends at endsAt
   ACTIVE
+  PAST_DUE  // paid period ended unpaid; the branch keeps working until graceEndsAt
   EXPIRED
   CANCELLED
   SUSPENDED
@@ -76,6 +77,29 @@ enum PaymentStatus {
   SUCCESS
   FAILED
   REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+enum ReminderChannel {
+  EMAIL
+  WHATSAPP
+}
+
+enum ReminderKind {
+  DUE_SOON     // paid period ends in N days
+  TRIAL_ENDING // trial ends in N days
+  PAST_DUE     // period over, in grace
+  EXPIRED      // grace over, branch inactive
+}
+
+enum ReminderTrigger {
+  AUTO   // sent by the subscription job
+  MANUAL // "Remind" button
+}
+
+enum ReminderStatus {
+  SENT
+  FAILED
 }
 
 enum PaymentMethod {
@@ -238,6 +262,10 @@ model User {
   featureOverrides TenantFeatureOverride[] @relation("FeatureOverrideTenant") // role = ADMIN
   tenantNotes      TenantNote[]            @relation("TenantNoteTenant")      // role = ADMIN
   writtenTenantNotes TenantNote[]          @relation("TenantNoteAuthor")      // platform staff
+  invoices         Invoice[]               @relation("InvoiceTenant")         // role = ADMIN
+  refundsMade      PaymentRefund[]         @relation("RefundCreator")         // platform staff
+  billingReminders BillingReminder[]       @relation("ReminderTenant")        // role = ADMIN
+  remindersSent    BillingReminder[]       @relation("ReminderSender")        // platform staff
 
   @@index([role, status])
 }
@@ -425,6 +453,126 @@ model TrialSettings {
   updatedAt DateTime @updatedAt
 }
 
+// ----------------------------------------------------------------------------
+// BILLING
+// ----------------------------------------------------------------------------
+
+// Single row (id = 1), edited by the super admin.
+model BillingSettings {
+  id Int @id @default(1)
+
+  // Days a branch keeps working after its paid period ends unpaid (0 = none).
+  graceDays          Int   @default(7)
+  // Reminder e-mails before a period or trial ends, e.g. [7, 3, 1].
+  reminderDaysBefore Int[] @default([7, 3, 1])
+  remindersEnabled   Boolean @default(true)
+
+  // GST. Plan prices exclude tax; when taxEnabled, taxRate % is added on top.
+  // Same state as the seller: CGST + SGST (half each); otherwise IGST.
+  taxEnabled Boolean @default(false)
+  taxRate    Decimal @default(18) @db.Decimal(5, 2)
+  sacCode    String? // SAC code printed on invoices
+
+  // Seller details printed on invoices.
+  legalName    String?
+  gstin        String?
+  pan          String?
+  addressLine  String?
+  city         String?
+  state        String?
+  pincode      String?
+  email        String?
+  phone        String?
+  invoicePrefix     String  @default("KO")
+  invoiceFooter     String?
+  nextInvoiceNumber Int     @default(1) // running sequence, never reused
+
+  updatedAt DateTime @updatedAt
+}
+
+// Issued once a payment succeeds. Seller and buyer details are copied in, so
+// later edits do not change an issued invoice.
+model Invoice {
+  id             String   @id @default(cuid())
+  invoiceNumber  String   @unique // KO/2026-27/00001
+  paymentId      String   @unique
+  payment        SubscriptionPayment @relation(fields: [paymentId], references: [id])
+  subscriptionId String
+  subscription   Subscription @relation(fields: [subscriptionId], references: [id])
+  branchId       String
+  branch         Branch   @relation(fields: [branchId], references: [id])
+  adminId        String
+  admin          User     @relation("InvoiceTenant", fields: [adminId], references: [id])
+
+  issuedAt DateTime @default(now())
+  currency String   @default("INR")
+
+  seller Json // { legalName, gstin, address, state, ... }
+  buyer  Json // { businessName, name, email, gstin, address, state }
+  lines  Json // [{ description, sacCode, periodStart, periodEnd, amount }]
+
+  subtotal    Decimal @db.Decimal(10, 2) // before proration credit
+  credit      Decimal @default(0) @db.Decimal(10, 2)
+  taxableAmount Decimal @db.Decimal(10, 2)
+  taxType     String? // "CGST_SGST" | "IGST" | null (no tax)
+  taxRate     Decimal @default(0) @db.Decimal(5, 2)
+  cgst        Decimal @default(0) @db.Decimal(10, 2)
+  sgst        Decimal @default(0) @db.Decimal(10, 2)
+  igst        Decimal @default(0) @db.Decimal(10, 2)
+  total       Decimal @db.Decimal(10, 2)
+
+  createdAt DateTime @default(now())
+
+  @@index([adminId, issuedAt])
+  @@index([issuedAt])
+}
+
+// Money returned to a tenant. Recorded only: the transfer is made by hand.
+model PaymentRefund {
+  id          String        @id @default(cuid())
+  paymentId   String
+  payment     SubscriptionPayment @relation(fields: [paymentId], references: [id])
+  amount      Decimal       @db.Decimal(10, 2)
+  reason      String
+  method      PaymentMethod
+  referenceNo String?
+  refundedAt  DateTime      @default(now())
+  createdById String
+  createdBy   User          @relation("RefundCreator", fields: [createdById], references: [id])
+  createdAt   DateTime      @default(now())
+
+  @@index([paymentId])
+  @@index([refundedAt])
+}
+
+// One row per reminder sent (or tried). Automatic reminders are unique per
+// subscription, channel and day, so a reminder is never sent twice.
+model BillingReminder {
+  id             String          @id @default(cuid())
+  subscriptionId String
+  subscription   Subscription    @relation(fields: [subscriptionId], references: [id])
+  branchId       String
+  branch         Branch          @relation(fields: [branchId], references: [id])
+  adminId        String
+  admin          User            @relation("ReminderTenant", fields: [adminId], references: [id])
+  kind           ReminderKind
+  trigger        ReminderTrigger
+  channel        ReminderChannel @default(EMAIL)
+  daysBefore     Int?            // automatic reminders only
+  recipient      String
+  status         ReminderStatus
+  error          String?
+  attempts       Int             @default(1)
+  sentById       String?
+  sentBy         User?           @relation("ReminderSender", fields: [sentById], references: [id])
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  @@unique([subscriptionId, channel, daysBefore])
+  @@index([branchId, createdAt])
+  @@index([createdAt])
+}
+
 model Subscription {
   id          String             @id @default(cuid())
   branchId    String
@@ -463,12 +611,17 @@ model Subscription {
   scheduledBillingCycle BillingCycle?
   cancelAtPeriodEnd     Boolean       @default(false) // no renewal; ends at endsAt
 
+  // Set when a paid period ends unpaid (status PAST_DUE): endsAt + grace days.
+  graceEndsAt DateTime?
+
   createdById String
   createdBy   User               @relation("SubscriptionCreator", fields: [createdById], references: [id])
   createdAt   DateTime           @default(now())
   updatedAt   DateTime           @updatedAt
 
-  payments SubscriptionPayment[]
+  payments  SubscriptionPayment[]
+  invoices  Invoice[]
+  reminders BillingReminder[]
 
   // A branch can have one current row (ACTIVE or TRIAL, startsAt <= now < endsAt),
   // plus a renewal waiting to start and a PENDING row waiting for payment.
@@ -476,13 +629,17 @@ model Subscription {
   @@index([branchId, status])
   @@index([previousSubscriptionId])
   @@index([endsAt, status]) // for the daily "expire subscriptions" cron
+  @@index([status, graceEndsAt])
 }
 
 model SubscriptionPayment {
   id             String        @id @default(cuid())
   subscriptionId String
   subscription   Subscription  @relation(fields: [subscriptionId], references: [id])
-  amount         Decimal       @db.Decimal(10, 2)
+  amount         Decimal       @db.Decimal(10, 2) // total charged, tax included
+  taxableAmount  Decimal?      @db.Decimal(10, 2) // amount before tax (null on payments made before billing)
+  taxAmount      Decimal       @default(0) @db.Decimal(10, 2)
+  refundedAmount Decimal       @default(0) @db.Decimal(10, 2)
   currency       String        @default("INR")
   method         PaymentMethod
   status         PaymentStatus @default(PENDING)
@@ -509,6 +666,9 @@ model SubscriptionPayment {
   verifiedAt   DateTime?
 
   verifiedBy User? @relation("PaymentVerifier",fields: [verifiedById],references: [id])
+
+  invoice Invoice?
+  refunds PaymentRefund[]
 
   @@index([subscriptionId])
   @@index([status])
@@ -559,6 +719,8 @@ model Branch {
   taxes           BranchTax[]
   taxRequests     TaxChangeRequest[]
   auditLogs       AuditLog[]
+  invoices        Invoice[]
+  billingReminders BillingReminder[]
 
   @@unique([adminId, code])
   @@index([adminId, status])

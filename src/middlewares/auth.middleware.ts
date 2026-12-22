@@ -69,6 +69,13 @@ export const authenticate: RequestHandler = async (
       throw new ForbiddenError("Your account is not active");
     }
 
+    // A manager or employee works for a tenant; a suspended tenant blocks its staff.
+    const tenant = user.managedBranch?.admin ?? user.employeeProfile?.branch.admin ?? null;
+
+    if (tenant && (tenant.status !== "ACTIVE" || tenant.deletedAt !== null)) {
+      throw new ForbiddenError("Your business account is suspended. Contact the owner");
+    }
+
     // Check the role against the roles defined in the application.
     const isValidRole = Object.values(UserRole).some(
     (role) => role === user.role

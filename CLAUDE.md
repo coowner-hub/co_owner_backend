@@ -17,6 +17,8 @@ npm start            # node dist/src/index.js  (rootDir is ".", so output is und
 npm run type-check   # tsc --noEmit (no linter or test runner is configured)
 ```
 
+There are no automated tests. To verify a change end to end, start a second server on a spare port (`PORT=8040 npx tsx src/index.ts`; the developer's own dev server normally holds 8000) and call the endpoints. Remove any test rows you create afterwards.
+
 Prisma: the config file has a non-default name, **`prisma7.config.ts`**, so pass `--config` to every Prisma CLI command:
 
 ```bash
@@ -25,7 +27,7 @@ npx prisma migrate dev --name <name> --config prisma7.config.ts
 npx prisma db seed --config prisma7.config.ts                   # runs prisma/seed.ts via tsx
 ```
 
-After a fresh clone, or after any schema change, run `prisma generate`. Code imports the client from `generated/prisma/client.js`, not from `@prisma/client`. The seed is idempotent: it upserts the first SUPER_ADMIN and the default plans, and needs `SUPER_ADMIN_EMAIL`, `SUPER_ADMIN_PASSWORD` and optionally `SUPER_ADMIN_NAME`.
+After a fresh clone, or after any schema change, run `prisma generate`. Code imports the client from `generated/prisma/client.js`, not from `@prisma/client`. The seed is idempotent and create-only (it never overwrites what a super admin edited): it creates the first SUPER_ADMIN, the default plans, the free-trial settings, extra industries and the starter feature flags with their rules. It needs `SUPER_ADMIN_EMAIL`, `SUPER_ADMIN_PASSWORD` and optionally `SUPER_ADMIN_NAME`.
 
 ## Environment
 
@@ -33,7 +35,7 @@ After a fresh clone, or after any schema change, run `prisma generate`. Code imp
 
 ## Architecture
 
-Each feature is split into layers, and the file names follow the pattern `<area>.<entity>.<layer>.ts`, for example `super-admin.admin.service.ts`:
+Each feature is split into layers. The file names follow the pattern `<entity>.<layer>.ts` (for example `plan.service.ts`), with an `<area>.` prefix on the older super-admin files (for example `super-admin.admin.service.ts`):
 
 - **routes/**: an Express `Router` for each feature, mounted in [src/index.ts](src/index.ts) under `/api/v1/...`. Protected routers call `router.use(authenticate, requirePasswordChangeComplete, ...)` once at the top. Platform-admin (super admin) routers use `requirePermission(area, level)`, never `authorizeRoles(SUPER_ADMIN)` (see Platform staff below).
 - **schemas/**: Zod (v4) schemas, which also export the inferred body and query types. `validate({ body, params, query })` replaces `req.body` and `req.query` with the parsed values but only checks `params`. Validation failures become a `ValidationError` with a `[{ field, message }]` list.
@@ -48,6 +50,8 @@ Each feature is split into layers, and the file names follow the pattern `<area>
 - Access token: a JWT that lasts 15 minutes and is sent as `Authorization: Bearer`. Refresh token: a JWT that lasts 7 days, is stored in an HttpOnly cookie, and keeps only its **hash** in the `RefreshToken` table. Each `RefreshToken` row is a device session. Both tokens carry `sessionId`, and the refresh token's `jti` must equal `sessionId`.
 - `authenticate` checks the token signature and then calls the DB on every request: the user must exist and have `status === "ACTIVE"`, and the session must not be revoked or expired. This means suspending a user or revoking a session takes effect immediately. It then fills in `req.user` (typed in [src/types/express.d.ts](src/types/express.d.ts)).
 - Users created by a super-admin have `mustChangePassword`. `requirePasswordChangeComplete` blocks them from everything except auth endpoints such as `/auth/change-password`.
+- A suspended tenant blocks its branch staff. `authenticate` rejects a MANAGER or EMPLOYEE whose branch owner is not ACTIVE. Suspending a tenant also revokes the sessions of the owner and all their staff; branch statuses are left unchanged. Any future tenant-side login must apply the same check.
+- `app.set("trust proxy", 1)` is on (the API runs behind Render's proxy), so `req.ip` is the client's IP.
 - Password-reset tokens are also stored hashed (`PasswordResetToken`) and delivered through nodemailer ([src/services/email.service.ts](src/services/email.service.ts)).
 - Roles exist both as the Prisma `Role` enum and as `UserRole` in [src/constants/roles.ts](src/constants/roles.ts). The values match, and code uses both.
 
@@ -69,8 +73,30 @@ Each feature is split into layers, and the file names follow the pattern `<area>
 - Subscriptions are **per branch**. A `Plan` has `monthlyPrice` and an optional `yearlyPrice`; `null` means yearly billing is not offered. For plan limits, `null` means unlimited. Plans are archived (`isActive=false`), not deleted, once they have been used.
 - `Subscription.billingCycle` is MONTHLY, YEARLY or TRIAL. Each subscription stores a snapshot of the price (`pricePaid`) and limits at purchase, so plan edits only affect new subscriptions.
 - `TrialSettings` is a single row (id = 1) that the super admin edits: on/off, number of days, and plan. A tenant gets at most one trial across all its branches.
-- Every new branch subscription goes through `resolveSubscriptionTerms` and `createSubscriptionForBranch` in [src/repositories/subscription.repository.ts](src/repositories/subscription.repository.ts). Do not create subscriptions anywhere else. A branch is ACTIVE when its subscription is ACTIVE or TRIAL, and INACTIVE while a payment is pending.
-- [src/jobs/trial-expiry.job.ts](src/jobs/trial-expiry.job.ts) runs in-process every 15 minutes. It marks trials whose `endsAt` has passed as EXPIRED and deactivates the branch unless the branch has a paid ACTIVE subscription.
+- Every subscription row is created by `createSubscriptionForBranch` in [src/repositories/subscription.repository.ts](src/repositories/subscription.repository.ts). New branches get their terms from `resolveSubscriptionTerms`; plan changes and renewals get theirs from [src/services/super-admin.subscription.service.ts](src/services/super-admin.subscription.service.ts). Do not create subscriptions anywhere else. A branch is ACTIVE when its subscription is ACTIVE or TRIAL, and INACTIVE while a payment is pending.
+- Creating a tenant or a branch takes either `startTrial: true` (plan and length come from `TrialSettings`) or `planCode` + `billingCycle` + payment fields, never both. `checkSubscriptionChoice` in [src/schemas/subscription.schema.ts](src/schemas/subscription.schema.ts) returns a 400 if plan or payment fields are sent with `startTrial`. Swagger's pre-filled example sends all of them, so that request fails as-is.
+- **Each period and each plan change is its own row.** Rows are linked by `previousSubscriptionId` and labelled by `changeType`. Rows are never rewritten to a new plan. For a branch, `findBranchSubscriptionState` returns:
+  - **current:** ACTIVE or TRIAL, with `startsAt <= now < endsAt`. Use `liveSubscriptionWhere`.
+  - **upcoming:** a prepaid renewal, ACTIVE with `startsAt` in the future.
+  - **pending:** a PENDING row waiting for payment.
+  - **latest:** the most recent row of any status.
+  
+  A branch has at most one upcoming row and one pending row; the service checks this and returns 409.
+- `activateSubscription` starts a row once it's paid, whether paid immediately or later through `PATCH /payments/:id/verify`:
+  - A row whose `startsAt` is at or after the previous row's end is a renewal. It waits for the previous row to end.
+  - Any other row starts now and ends the previous one: a trial becomes EXPIRED, a paid row becomes CANCELLED.
+  
+  Rejecting the only payment of a PENDING row cancels that row.
+- Plan-change rules:
+  - Upgrades and trial-to-paid conversions start now. The unused value of the current period (`prorationCredit`) is taken off the payment. There are no refunds.
+  - Downgrades and monthly/yearly switches are scheduled by default (`scheduledPlanId`, `scheduledBillingCycle`). The next renewal uses the scheduled plan.
+  - Renewals charge the plan's price at renewal time.
+  - A trial can last at most 60 days in total (`TRIAL_MAX_TOTAL_DAYS`).
+  - `GET .../subscription/quote` runs the same `planChange` computation, so the preview always matches the real change.
+- [src/jobs/trial-expiry.job.ts](src/jobs/trial-expiry.job.ts) runs in-process every 15 minutes:
+  - It expires trials whose `endsAt` has passed and deactivates the branch unless the branch has a paid ACTIVE subscription.
+  - It closes paid periods that are over and were set to `cancelAtPeriodEnd` (status CANCELLED) or already replaced by a renewal (status EXPIRED).
+  - A paid period that runs out with no renewal is left alone. Overdue handling belongs to billing (step 5).
 - Migrations that rename or convert columns are written by hand, because `prisma migrate dev` cannot run non-interactively when data would be lost. Use `npx prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --script --config prisma7.config.ts` to get the generated SQL, edit it, then run `prisma migrate deploy`.
 
 ### Industries and feature flags
@@ -85,6 +111,8 @@ Each feature is split into layers, and the file names follow the pattern `<area>
   5. Rollout: the bucket `sha256(key:adminId) % 100` must be below `rolloutPercent`.
 - Because both cells fall back to the same default, a plan-gated flag uses `defaultEnabled: true` with explicit "off" rules for the plans that don't include it.
 - Routes are `/api/v1/super-admin/industries` and `/api/v1/super-admin/feature-flags`, permission area FEATURE_FLAGS. Flag keys and industry codes cannot change after creation.
+- Flags are not enforced anywhere yet: the only caller of `evaluateFlag` is the support endpoint `GET /feature-flags/evaluate`. When the tenant-side apps are built, gate their routes and menus through `evaluateFlag`; don't write a second resolver.
+- [docs/industries-and-feature-flags-api.pdf](docs/industries-and-feature-flags-api.pdf) is a frontend-facing guide to these APIs. Update it if you change them.
 
 ### Audit log
 
@@ -95,7 +123,7 @@ Each feature is split into layers, and the file names follow the pattern `<area>
 ### Gotchas
 
 - ESM with `NodeNext` resolution: relative imports in `.ts` files **must use the `.js` extension**.
-- [src/routes/super-admin.admin.routes.ts](src/routes/super-admin.admin.routes.ts) (`/super-admin/admins`) mounts the admin and branch routes on one router, so `/:branchId` shadows `/:adminId` and the admin update, suspend and activate routes are never reached. The frontend uses these URLs, so do not change them. Put new tenant and branch work under `/api/v1/super-admin/tenants`, with distinct path prefixes.
+- [src/routes/super-admin.admin.routes.ts](src/routes/super-admin.admin.routes.ts) (`/super-admin/admins`) mounts the admin and branch routes on one router, so `/:branchId` shadows `/:adminId` and the admin update, suspend and activate routes are never reached. The frontend uses these URLs, so do not change them. The working replacements are in [src/routes/super-admin.tenant.routes.ts](src/routes/super-admin.tenant.routes.ts), under `/api/v1/super-admin/tenants`. Branch routes there are `/tenants/branches/:branchId/...` and are registered before `/:adminId`, as are `/summary` and `/export`. Keep that order when you add routes. Subscription changes on that router use the BILLING permission area; everything else uses TENANTS.
 - Query parameters validated with Zod use the helpers in [src/schemas/common.schema.ts](src/schemas/common.schema.ts), which treat an empty string as "not provided" and coerce numbers and dates.
 - Some models use soft delete (`deletedAt`). Repository queries filter on `deletedAt: null`.
 - The pino logger redacts `password`, tokens, and the authorization and cookie headers. In development it uses `pino-pretty`.

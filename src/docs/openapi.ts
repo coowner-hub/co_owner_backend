@@ -16,6 +16,7 @@ import {
 import {
   createAdminSchema,
   getTenantsQuerySchema,
+  updateAdminSchema,
 } from "../schemas/super-admin.admin.schema.js";
 import {
   paymentIdParamSchema,
@@ -59,6 +60,23 @@ import {
   flagRuleSchema,
   updateFlagSchema,
 } from "../schemas/feature-flag.schema.js";
+import {
+  branchStatusSchema,
+  cancelSubscriptionSchema,
+  changePlanSchema,
+  extendTrialSchema,
+  planQuoteQuerySchema,
+  renewSubscriptionSchema,
+  resetTenantPasswordSchema,
+  tenantBranchIdParamSchema,
+  tenantExportQuerySchema,
+  tenantIdParamSchema,
+  tenantListQuerySchema,
+  tenantNoteSchema,
+  tenantPageQuerySchema,
+  tenantPaymentsQuerySchema,
+  tenantStatusSchema,
+} from "../schemas/super-admin.tenant.schema.js";
 import { PermissionArea, PermissionLevel } from "../constants/permissions.js";
 import { AuditAction } from "../constants/audit-actions.js";
 import { PlatformRole, Role, UserStatus } from "../../generated/prisma/enums.js";
@@ -441,6 +459,135 @@ const componentSchemas: Record<string, JsonSchema> = {
       },
     },
   },
+  PlanRef: {
+    type: "object",
+    properties: { id: { type: "string" }, code: { type: "string" }, name: { type: "string" } },
+  },
+  TenantRow: {
+    type: "object",
+    properties: {
+      id: { type: "string", description: "Tenant (admin user) ID" },
+      name: { type: "string" },
+      email: { type: "string" },
+      phone: nullable({ type: "string" }),
+      status: enumOf(UserStatus),
+      statusReason: nullable({ type: "string" }),
+      mustChangePassword: { type: "boolean" },
+      lastLoginAt: nullable(dateTime),
+      lastActiveAt: nullable(dateTime),
+      createdAt: dateTime,
+      businessName: nullable({ type: "string" }),
+      businessType: nullable({ type: "string", description: "Industry code" }),
+      industry: nullable({ type: "object", properties: { id: { type: "string" }, code: { type: "string" }, name: { type: "string" } } }),
+      city: nullable({ type: "string" }),
+      state: nullable({ type: "string" }),
+      branchCount: { type: "integer" },
+      activeBranchCount: { type: "integer" },
+      subscriptionState: { type: "string", enum: ["PAID", "TRIAL", "PENDING_PAYMENT", "EXPIRED"] },
+      plans: { type: "array", items: { type: "object", properties: { code: { type: "string" }, name: { type: "string" } } } },
+      mrr: { type: "string", example: "1499.00", description: "Monthly recurring revenue; yearly plans count as price / 12" },
+      trialEndsAt: nullable(dateTime),
+      pendingPayments: { type: "integer" },
+    },
+  },
+  TenantSummary: {
+    type: "object",
+    properties: Object.fromEntries(
+      ["total", "active", "suspended", "paid", "trial", "pendingPayment", "expired"].map((key) => [key, { type: "integer" }])
+    ),
+  },
+  BranchSubscriptionRow: {
+    type: "object",
+    properties: {
+      id: { type: "string" },
+      status: { type: "string", enum: ["PENDING", "TRIAL", "ACTIVE", "EXPIRED", "CANCELLED", "SUSPENDED"] },
+      billingCycle: { type: "string", enum: ["MONTHLY", "YEARLY", "TRIAL"] },
+      changeType: { type: "string", enum: ["NEW", "TRIAL_CONVERSION", "UPGRADE", "DOWNGRADE", "CYCLE_CHANGE", "RENEWAL"] },
+      pricePaid: { type: "string" },
+      startsAt: dateTime,
+      endsAt: dateTime,
+      cancelAtPeriodEnd: { type: "boolean" },
+      plan: { $ref: "#/components/schemas/PlanRef" },
+      scheduledPlan: nullable({ $ref: "#/components/schemas/PlanRef" }),
+      scheduledBillingCycle: nullable({ type: "string", enum: ["MONTHLY", "YEARLY"] }),
+      payments: { type: "array", items: anyObject },
+    },
+  },
+  BranchCard: {
+    type: "object",
+    properties: {
+      id: { type: "string" },
+      name: { type: "string" },
+      code: { type: "string" },
+      city: nullable({ type: "string" }),
+      status: { type: "string", enum: ["ACTIVE", "INACTIVE", "SUSPENDED"] },
+      manager: nullable(anyObject),
+      employeeCount: { type: "integer" },
+      subscription: {
+        type: "object",
+        properties: {
+          current: nullable({ $ref: "#/components/schemas/BranchSubscriptionRow" }),
+          upcoming: nullable({ $ref: "#/components/schemas/BranchSubscriptionRow" }),
+          pending: nullable({ $ref: "#/components/schemas/BranchSubscriptionRow" }),
+          mrr: { type: "string" },
+        },
+      },
+    },
+  },
+  TenantDetail: {
+    type: "object",
+    properties: {
+      id: { type: "string" },
+      name: { type: "string" },
+      email: { type: "string" },
+      phone: nullable({ type: "string" }),
+      status: enumOf(UserStatus),
+      businessName: nullable({ type: "string" }),
+      businessType: nullable({ type: "string" }),
+      profile: anyObject,
+      createdBy: nullable(anyObject),
+      featureOverrides: { type: "array", items: anyObject },
+      noteCount: { type: "integer" },
+      trialUsed: { type: "boolean" },
+      totals: {
+        type: "object",
+        properties: {
+          branches: { type: "integer" },
+          activeBranches: { type: "integer" },
+          mrr: { type: "string" },
+          lifetimePaid: { type: "string" },
+          pendingPayments: { type: "integer" },
+        },
+      },
+      branches: { type: "array", items: { $ref: "#/components/schemas/BranchCard" } },
+    },
+  },
+  PlanQuote: {
+    type: "object",
+    properties: {
+      changeType: { type: "string", enum: ["NEW", "TRIAL_CONVERSION", "UPGRADE", "DOWNGRADE", "CYCLE_CHANGE", "RENEWAL"] },
+      applyAt: { type: "string", enum: ["NOW", "PERIOD_END"] },
+      defaultApplyAt: { type: "string", enum: ["NOW", "PERIOD_END"] },
+      current: nullable(anyObject),
+      newPlan: anyObject,
+      billingCycle: { type: "string", enum: ["MONTHLY", "YEARLY"] },
+      price: { type: "string", description: "Full price of one new period" },
+      prorationCredit: { type: "string", description: "Unused value of the current period, taken off the price" },
+      amountDue: { type: "string", description: "What must be paid now (0 when scheduled)" },
+      startsAt: dateTime,
+      endsAt: dateTime,
+      note: { type: "string" },
+    },
+  },
+  TenantNote: {
+    type: "object",
+    properties: {
+      id: { type: "string" },
+      body: { type: "string" },
+      createdAt: dateTime,
+      author: { type: "object", properties: { id: { type: "string" }, name: { type: "string" }, platformRole: nullable(enumOf(PlatformRole)) } },
+    },
+  },
   AuditLogFilters: {
     type: "object",
     properties: {
@@ -591,6 +738,12 @@ const PLANS = "/api/v1/super-admin/plans";
 const INDUSTRIES = "/api/v1/super-admin/industries";
 const FLAGS = "/api/v1/super-admin/feature-flags";
 const IND_TAG = "Industries and feature flags";
+const TENANTS_PATH = "/api/v1/super-admin/tenants";
+const TEN_TAG = "Tenants";
+const SUB_TAG = "Branch subscriptions";
+const TENANT_BRANCH = `${TENANTS_PATH}/branches/:branchId`;
+const PAYMENT_CHOICE_NOTE =
+  "When money is due, send `paymentStatus` (SUCCESS = already received, PENDING = goes to the pending-payments list for verification) and `paymentMethod`.";
 
 const SUBSCRIPTION_CHOICE_NOTE = [
   "**Subscription for the branch** (subscriptions are per branch):",
@@ -939,6 +1092,167 @@ const operations: Operation[] = [
     data: { type: "object", properties: { flagId: { type: "string" }, adminId: { type: "string" } } },
   },
 
+  // ---- Tenants ----
+  {
+    method: "get", path: TENANTS_PATH, tag: TEN_TAG, auth: P(TENANTS, VIEW),
+    summary: "List tenants (search, filters, sort)",
+    description: "`search` matches owner name, business name, email or phone. `subscription`: PAID, TRIAL, PENDING_PAYMENT or EXPIRED (no branch has a running plan or trial).",
+    query: tenantListQuerySchema, data: { type: "array", items: ref("TenantRow") }, paginated: true,
+  },
+  {
+    method: "get", path: `${TENANTS_PATH}/summary`, tag: TEN_TAG, auth: P(TENANTS, VIEW),
+    summary: "Counts for the tenant list tabs",
+    data: ref("TenantSummary"),
+  },
+  {
+    method: "get", path: `${TENANTS_PATH}/export`, tag: TEN_TAG, auth: P(TENANTS, VIEW),
+    summary: "Export tenants as CSV (same filters as the list, max 10,000)",
+    description: "Audited as `TENANTS_EXPORTED`.",
+    query: tenantExportQuerySchema, csv: true,
+  },
+  {
+    method: "post", path: TENANTS_PATH, tag: TEN_TAG, auth: P(TENANTS, EDIT),
+    summary: "Create a tenant with its first branch",
+    description: `Same as the legacy \`POST /admins\`. ${SUBSCRIPTION_CHOICE_NOTE} Audited as \`TENANT_CREATED\`.`,
+    body: createAdminSchema, status: 201, data: anyObject,
+  },
+  {
+    method: "get", path: `${TENANTS_PATH}/:adminId`, tag: TEN_TAG, auth: P(TENANTS, VIEW),
+    summary: "Tenant detail: profile, branches with subscriptions, totals",
+    params: tenantIdParamSchema, data: ref("TenantDetail"),
+  },
+  {
+    method: "patch", path: `${TENANTS_PATH}/:adminId`, tag: TEN_TAG, auth: P(TENANTS, EDIT),
+    summary: "Edit a tenant's owner and business profile",
+    description: "Audited as `TENANT_UPDATED`.",
+    params: tenantIdParamSchema, body: updateAdminSchema, data: anyObject,
+  },
+  {
+    method: "patch", path: `${TENANTS_PATH}/:adminId/suspend`, tag: TEN_TAG, auth: P(TENANTS, FULL),
+    summary: "Suspend a tenant",
+    description: "Signs out and blocks the owner and every manager and employee of the tenant's branches. Branch statuses are not changed, so activating restores everything. Audited as `TENANT_SUSPENDED`.",
+    params: tenantIdParamSchema, body: tenantStatusSchema, data: anyObject,
+  },
+  {
+    method: "patch", path: `${TENANTS_PATH}/:adminId/activate`, tag: TEN_TAG, auth: P(TENANTS, FULL),
+    summary: "Re-activate a suspended tenant",
+    description: "Audited as `TENANT_ACTIVATED`.",
+    params: tenantIdParamSchema, body: tenantStatusSchema, data: anyObject,
+  },
+  {
+    method: "post", path: `${TENANTS_PATH}/:adminId/reset-password`, tag: TEN_TAG, auth: P(TENANTS, FULL),
+    summary: "Give the owner a new temporary password",
+    description: "Leave `temporaryPassword` out to generate one. It is returned once in `data.temporaryPassword` and never stored or logged in clear. The owner is signed out and must change it at next login. Audited as `TENANT_PASSWORD_RESET`.",
+    params: tenantIdParamSchema, body: resetTenantPasswordSchema, data: anyObject,
+  },
+  {
+    method: "get", path: `${TENANTS_PATH}/:adminId/payments`, tag: TEN_TAG, auth: P(TENANTS, VIEW),
+    summary: "Payment history across the tenant's branches",
+    params: tenantIdParamSchema, query: tenantPaymentsQuerySchema, data: { type: "array", items: anyObject }, paginated: true,
+  },
+  {
+    method: "get", path: `${TENANTS_PATH}/:adminId/activity`, tag: TEN_TAG, auth: P(TENANTS, VIEW),
+    summary: "Audit-log timeline for the tenant",
+    params: tenantIdParamSchema, query: tenantPageQuerySchema, data: { type: "array", items: ref("AuditLogEntry") }, paginated: true,
+  },
+  {
+    method: "get", path: `${TENANTS_PATH}/:adminId/notes`, tag: TEN_TAG, auth: P(TENANTS, VIEW),
+    summary: "Internal notes about the tenant (newest first)",
+    params: tenantIdParamSchema, query: tenantPageQuerySchema, data: { type: "array", items: ref("TenantNote") }, paginated: true,
+  },
+  {
+    method: "post", path: `${TENANTS_PATH}/:adminId/notes`, tag: TEN_TAG, auth: P(TENANTS, EDIT),
+    summary: "Add an internal note",
+    description: "Notes are visible to platform staff only. Audited as `TENANT_NOTE_ADDED`.",
+    params: tenantIdParamSchema, body: tenantNoteSchema, status: 201, data: ref("TenantNote"),
+  },
+  {
+    method: "get", path: `${TENANTS_PATH}/:adminId/branches`, tag: TEN_TAG, auth: P(TENANTS, VIEW),
+    summary: "The tenant's branches with their subscriptions",
+    params: tenantIdParamSchema, data: { type: "array", items: ref("BranchCard") },
+  },
+  {
+    method: "post", path: `${TENANTS_PATH}/:adminId/branches`, tag: TEN_TAG, auth: P(TENANTS, EDIT),
+    summary: "Add a branch to a tenant",
+    description: `${SUBSCRIPTION_CHOICE_NOTE} Audited as \`BRANCH_CREATED\`.`,
+    params: tenantIdParamSchema, body: createBranchSchema, status: 201, data: anyObject,
+  },
+  {
+    method: "get", path: TENANT_BRANCH, tag: TEN_TAG, auth: P(TENANTS, VIEW),
+    summary: "Branch detail with full subscription history",
+    params: tenantBranchIdParamSchema, data: anyObject,
+  },
+  {
+    method: "patch", path: TENANT_BRANCH, tag: TEN_TAG, auth: P(TENANTS, EDIT),
+    summary: "Edit a branch",
+    description: "Audited as `BRANCH_UPDATED`.",
+    params: tenantBranchIdParamSchema, body: updateBranchSchema, data: anyObject,
+  },
+  {
+    method: "patch", path: `${TENANT_BRANCH}/suspend`, tag: TEN_TAG, auth: P(TENANTS, FULL),
+    summary: "Suspend one branch",
+    description: "Audited as `BRANCH_SUSPENDED`.",
+    params: tenantBranchIdParamSchema, body: branchStatusSchema, data: anyObject,
+  },
+  {
+    method: "patch", path: `${TENANT_BRANCH}/activate`, tag: TEN_TAG, auth: P(TENANTS, FULL),
+    summary: "Unsuspend a branch",
+    description: "Goes back to ACTIVE if it has a running plan or trial, otherwise INACTIVE. Audited as `BRANCH_ACTIVATED`.",
+    params: tenantBranchIdParamSchema, body: branchStatusSchema, data: anyObject,
+  },
+
+  // ---- Branch subscriptions ----
+  {
+    method: "get", path: `${TENANT_BRANCH}/subscription/quote`, tag: SUB_TAG, auth: P(BILLING, VIEW),
+    summary: "Preview a plan change (price, credit, amount due, dates)",
+    description: "Read-only. Shows exactly what `POST .../subscription/change` would do with the same values.",
+    params: tenantBranchIdParamSchema, query: planQuoteQuerySchema, data: ref("PlanQuote"),
+  },
+  {
+    method: "post", path: `${TENANT_BRANCH}/subscription/change`, tag: SUB_TAG, auth: P(BILLING, EDIT),
+    summary: "Change plan: trial to paid, upgrade, downgrade, monthly/yearly",
+    description: [
+      "- **Trial to paid** and **upgrade**: start now. The unused part of the current paid period is credited (`prorationCredit`), so `amountDue` = new price - credit. No refunds.",
+      "- **Downgrade** and **monthly/yearly switch**: by default scheduled for the end of the period (`applyAt: PERIOD_END`); nothing is charged now and the next renewal uses the new plan. Send `applyAt: NOW` to switch at once.",
+      "- Blocked (409) while a payment is pending or the next period is already paid.",
+      "",
+      PAYMENT_CHOICE_NOTE,
+      "",
+      "`data.outcome`: ACTIVATED, PAYMENT_PENDING or SCHEDULED. Audited as `SUBSCRIPTION_CHANGED` or `SUBSCRIPTION_CHANGE_SCHEDULED`.",
+    ].join("\n"),
+    params: tenantBranchIdParamSchema, body: changePlanSchema, data: anyObject,
+  },
+  {
+    method: "delete", path: `${TENANT_BRANCH}/subscription/scheduled-change`, tag: SUB_TAG, auth: P(BILLING, EDIT),
+    summary: "Cancel a scheduled plan change",
+    description: "Audited as `SUBSCRIPTION_SCHEDULED_CHANGE_CANCELLED`.",
+    params: tenantBranchIdParamSchema, data: anyObject,
+  },
+  {
+    method: "post", path: `${TENANT_BRANCH}/subscription/renew`, tag: SUB_TAG, auth: P(BILLING, EDIT),
+    summary: "Pay for the next period",
+    description: `Uses the scheduled plan if there is one, otherwise the current plan at today's price. Starts when the current period ends (or now if it already ended). A trial is not renewed: use change. ${PAYMENT_CHOICE_NOTE} Audited as \`SUBSCRIPTION_RENEWED\`.`,
+    params: tenantBranchIdParamSchema, body: renewSubscriptionSchema, data: anyObject,
+  },
+  {
+    method: "post", path: `${TENANT_BRANCH}/subscription/extend-trial`, tag: SUB_TAG, auth: P(BILLING, EDIT),
+    summary: "Add days to a trial (or reopen an expired one)",
+    description: "A trial can last at most 60 days in total. An expired trial is reopened only if the branch has no other plan. Audited as `TRIAL_EXTENDED`.",
+    params: tenantBranchIdParamSchema, body: extendTrialSchema, data: anyObject,
+  },
+  {
+    method: "post", path: `${TENANT_BRANCH}/subscription/cancel`, tag: SUB_TAG, auth: P(BILLING, FULL),
+    summary: "Cancel a branch subscription",
+    description: "`when: NOW` ends the current period, any prepaid renewal and any pending payment at once, and makes the branch inactive (no refund). `when: PERIOD_END` keeps access until the period ends. Audited as `SUBSCRIPTION_CANCELLED` or `SUBSCRIPTION_CANCEL_SCHEDULED`.",
+    params: tenantBranchIdParamSchema, body: cancelSubscriptionSchema, data: anyObject,
+  },
+  {
+    method: "post", path: `${TENANT_BRANCH}/subscription/resume`, tag: SUB_TAG, auth: P(BILLING, EDIT),
+    summary: "Undo a cancel-at-period-end",
+    description: "Audited as `SUBSCRIPTION_RESUMED`.",
+    params: tenantBranchIdParamSchema, data: anyObject,
+  },
+
   // ---- Staff and roles ----
   {
     method: "get", path: STAFF_PATH, tag: "Staff and roles", auth: P(STAFF, VIEW),
@@ -1036,6 +1350,8 @@ export const buildOpenApiDocument = () => ({
     { name: "Health" },
     { name: "Auth" },
     { name: "Tenants (legacy)", description: "`/api/v1/super-admin/admins` routes used by the current frontend." },
+    { name: "Tenants", description: "Tenants (salon owners), their branches, notes and activity. Use these instead of the legacy `/admins` routes." },
+    { name: "Branch subscriptions", description: "Plan changes, renewals, trial extensions and cancellations for one branch." },
     { name: "Payments" },
     { name: "Plans and free trial", description: "Plans are subscribed to per branch, billed monthly or yearly." },
     { name: "Industries and feature flags", description: "Industry packs and the per-plan / per-industry feature matrix." },

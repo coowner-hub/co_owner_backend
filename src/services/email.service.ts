@@ -15,7 +15,6 @@ export const sendPasswordResetEmail = async ({
   );
 
   resetUrl.searchParams.set("token", resetToken);
-  console.log("email token : " , resetToken);
 
   await transporter.sendMail({
     from: envConfig.MAIL_FROM,

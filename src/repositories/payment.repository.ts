@@ -2,7 +2,7 @@
 import prisma from "../config/db.js";
 import ConflictError from "../utils/errors/conflict-error.js";
 import NotFoundError from "../utils/errors/not-found-error.js";
-import { addBillingCycle } from "./subscription.repository.js";
+import { activateSubscription, addBillingCycle } from "./subscription.repository.js";
 
 export const findPendingPayments = async () => {
   return prisma.subscriptionPayment.findMany({
@@ -99,6 +99,29 @@ export const verifyPayment = async (
 
     const now = new Date();
 
+    if (subscription.billingCycle === "TRIAL") {
+      throw new ConflictError("Trial subscriptions have no payments to verify");
+    }
+
+    // A PENDING row (new branch, plan change or renewal) starts by the
+    // activation rules: renewals wait for the current period, others start now.
+    if (subscription.status === "PENDING") {
+      const updatedPayment = await tx.subscriptionPayment.update({
+        where: { id: payment.id },
+        data: {
+          status: "SUCCESS",
+          paidAt: now,
+          verifiedById: superAdminId,
+          verifiedAt: now,
+          notes: verificationNotes,
+        },
+      });
+
+      const updatedSubscription = await activateSubscription(tx, subscription.id, now);
+
+      return { payment: updatedPayment, subscription: updatedSubscription };
+    }
+
     // If subscription is active, extend from its existing expiry.
     // Otherwise, start a new subscription period from today.
     const isActive = subscription.status === "ACTIVE";
@@ -111,10 +134,6 @@ export const verifyPayment = async (
       isActive && subscription.endsAt > now
         ? subscription.endsAt
         : now;
-
-    if (subscription.billingCycle === "TRIAL") {
-      throw new ConflictError("Trial subscriptions have no payments to verify");
-    }
 
     // One billing period (1 month or 1 year) per verified payment.
     const endDate = addBillingCycle(
@@ -191,7 +210,7 @@ export const rejectPayment = async (
 
     const now = new Date();
 
-    return tx.subscriptionPayment.update({
+    const rejected = await tx.subscriptionPayment.update({
       where: {
         id: payment.id,
       },
@@ -202,5 +221,23 @@ export const rejectPayment = async (
         notes : verificationNotes,
       },
     });
+
+    // A PENDING subscription with no other payment can never start: close it,
+    // so the branch can be offered a new plan or renewal.
+    const otherPayments = await tx.subscriptionPayment.count({
+      where: {
+        subscriptionId: payment.subscriptionId,
+        status: { in: ["PENDING", "SUCCESS"] },
+      },
+    });
+
+    if (otherPayments === 0) {
+      await tx.subscription.updateMany({
+        where: { id: payment.subscriptionId, status: "PENDING" },
+        data: { status: "CANCELLED", cancelledAt: now, cancelReason: "Payment rejected" },
+      });
+    }
+
+    return rejected;
   });
 };

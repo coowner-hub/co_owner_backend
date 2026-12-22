@@ -127,6 +127,11 @@ export const findUserForAuthentication = async (userId: string) => {
       status: true,
       mustChangePassword: true,
       lastActiveAt: true,
+      // Branch staff are blocked while their tenant (the branch owner) is suspended.
+      managedBranch: { select: { admin: { select: { status: true, deletedAt: true } } } },
+      employeeProfile: {
+        select: { branch: { select: { admin: { select: { status: true, deletedAt: true } } } } },
+      },
     },
   });
 };

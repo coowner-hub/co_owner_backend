@@ -236,6 +236,8 @@ model User {
   passwordResetTokens PasswordResetToken[]
   verifiedPayments SubscriptionPayment[] @relation("PaymentVerifier")
   featureOverrides TenantFeatureOverride[] @relation("FeatureOverrideTenant") // role = ADMIN
+  tenantNotes      TenantNote[]            @relation("TenantNoteTenant")      // role = ADMIN
+  writtenTenantNotes TenantNote[]          @relation("TenantNoteAuthor")      // platform staff
 
   @@index([role, status])
 }
@@ -336,6 +338,19 @@ model TenantFeatureOverride {
   @@index([adminId])
 }
 
+// Internal note about a tenant, written by platform staff ("Called about payment").
+model TenantNote {
+  id        String   @id @default(cuid())
+  adminId   String   // tenant (admin user)
+  admin     User     @relation("TenantNoteTenant", fields: [adminId], references: [id], onDelete: Cascade)
+  authorId  String
+  author    User     @relation("TenantNoteAuthor", fields: [authorId], references: [id])
+  body      String
+  createdAt DateTime @default(now())
+
+  @@index([adminId, createdAt])
+}
+
 model RefreshToken {
   id        String    @id @default(cuid())
   userId    String
@@ -358,6 +373,16 @@ enum BillingCycle {
   MONTHLY
   YEARLY
   TRIAL // free trial, length from TrialSettings
+}
+
+// Why a subscription row was created (shown in the branch's subscription history).
+enum SubscriptionChangeType {
+  NEW              // first subscription of a branch
+  TRIAL_CONVERSION // trial -> paid plan
+  UPGRADE
+  DOWNGRADE
+  CYCLE_CHANGE     // same plan, monthly <-> yearly
+  RENEWAL          // next period on the same plan
 }
 
 // A plan the super admin creates and edits (Starter, Growth, Scale ...).
@@ -383,7 +408,8 @@ model Plan {
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
 
-  subscriptions Subscription[]
+  subscriptions          Subscription[] @relation("SubscriptionPlan")
+  scheduledSubscriptions Subscription[] @relation("SubscriptionScheduledPlan")
   trialSettings TrialSettings[]
   flagRules     FeatureFlagRule[]
 }
@@ -404,7 +430,7 @@ model Subscription {
   branchId    String
   branch      Branch             @relation(fields: [branchId], references: [id])
   planId      String
-  plan        Plan               @relation(fields: [planId], references: [id])
+  plan        Plan               @relation("SubscriptionPlan", fields: [planId], references: [id])
   status      SubscriptionStatus @default(PENDING)
   billingCycle BillingCycle      @default(MONTHLY)
   startsAt    DateTime
@@ -421,6 +447,22 @@ model Subscription {
 
   cancelledAt DateTime?
   cancelReason String?
+
+  // Plan changes. Each period or plan change is its own row, linked to the
+  // row it follows. A row whose startsAt is in the future starts when the
+  // previous one ends (renewal); otherwise it replaces it at once (upgrade).
+  changeType             SubscriptionChangeType @default(NEW)
+  previousSubscriptionId String?
+  previousSubscription   Subscription?  @relation("SubscriptionChain", fields: [previousSubscriptionId], references: [id])
+  nextSubscriptions      Subscription[] @relation("SubscriptionChain")
+  prorationCredit        Decimal?       @db.Decimal(10, 2) // unused value of the replaced period, taken off the first payment
+
+  // A downgrade waits for the period to end: the next renewal uses this plan.
+  scheduledPlanId       String?
+  scheduledPlan         Plan?         @relation("SubscriptionScheduledPlan", fields: [scheduledPlanId], references: [id])
+  scheduledBillingCycle BillingCycle?
+  cancelAtPeriodEnd     Boolean       @default(false) // no renewal; ends at endsAt
+
   createdById String
   createdBy   User               @relation("SubscriptionCreator", fields: [createdById], references: [id])
   createdAt   DateTime           @default(now())
@@ -428,10 +470,11 @@ model Subscription {
 
   payments SubscriptionPayment[]
 
-  // NOTE: only ONE ACTIVE subscription per branch should exist at a time.
-  // Enforce in code, or add a partial unique index in a SQL migration:
-  //   CREATE UNIQUE INDEX one_active_sub_per_branch ON "Subscription"("branchId") WHERE status = 'ACTIVE';
+  // A branch can have one current row (ACTIVE or TRIAL, startsAt <= now < endsAt),
+  // plus a renewal waiting to start and a PENDING row waiting for payment.
+  // Enforced in code (see super-admin.subscription.service.ts).
   @@index([branchId, status])
+  @@index([previousSubscriptionId])
   @@index([endsAt, status]) // for the daily "expire subscriptions" cron
 }
 

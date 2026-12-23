@@ -18,6 +18,8 @@ import logger from "../config/logger.js";
 // Update lastActiveAt at most once per minute per user.
 const LAST_ACTIVE_UPDATE_INTERVAL_MS = 60 * 1000;
 
+const READ_ONLY_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
 // Authenticate user using access token
 export const authenticate: RequestHandler = async (
   req: Request,
@@ -119,13 +121,26 @@ export const authenticate: RequestHandler = async (
       });
     }
 
+    // "View as tenant" sessions are read-only: staff can look, not change.
+    const impersonatedBy = typeof decoded.impersonatorId === "string" ? decoded.impersonatorId : null;
+
+    if (
+      impersonatedBy &&
+      !READ_ONLY_METHODS.has(req.method) &&
+      !req.originalUrl.startsWith("/api/v1/auth/logout")
+    ) {
+      throw new ForbiddenError("View as tenant is read-only");
+    }
+
     req.user = {
       id: user.id,
       email: user.email,
       role: user.role,
       platformRole: user.platformRole,
       sessionId: session.id,
-      mustChangePassword: user.mustChangePassword,
+      // An impersonation session is not blocked by the tenant's own pending password change.
+      mustChangePassword: impersonatedBy ? false : user.mustChangePassword,
+      impersonatedBy,
     };
 
     next();

@@ -90,6 +90,44 @@ import {
   sendReminderSchema,
   updateBillingSettingsSchema,
 } from "../schemas/billing.schema.js";
+import {
+  autopayListQuerySchema,
+  cancelAutopaySchema,
+  paymentLinkSchema,
+  setUpAutopaySchema,
+} from "../schemas/razorpay.schema.js";
+import {
+  staffCreateTicketSchema,
+  staffMessageSchema,
+  staffTicketListQuerySchema,
+  tenantCreateTicketSchema,
+  tenantMessageSchema,
+  tenantTicketListQuerySchema,
+  ticketIdParamSchema,
+  updateTicketSchema,
+} from "../schemas/ticket.schema.js";
+import {
+  createTemplateSchema,
+  messageLogQuerySchema,
+  messagingSummaryQuerySchema,
+  messagingTenantsQuerySchema,
+  templateIdParamSchema,
+  templateListQuerySchema,
+  testMessageSchema,
+  updateMessagingSettingsSchema,
+  updateTemplateSchema,
+} from "../schemas/messaging.schema.js";
+import { webhookEventIdParamSchema, webhookEventListQuerySchema } from "../schemas/system.schema.js";
+import {
+  atRiskQuerySchema,
+  dashboardSummaryQuerySchema,
+  mrrMovementQuerySchema,
+  nudgeSchema,
+  onboardingPipelineQuerySchema,
+  onboardingSummaryQuerySchema,
+} from "../schemas/dashboard.schema.js";
+import { deleteTenantSchema, impersonateSchema, impersonationIdParamSchema } from "../schemas/tenant-danger.schema.js";
+import { MESSAGE_PURPOSES } from "../constants/messaging.js";
 import { PermissionArea, PermissionLevel } from "../constants/permissions.js";
 import { AuditAction } from "../constants/audit-actions.js";
 import { PlatformRole, Role, UserStatus } from "../../generated/prisma/enums.js";
@@ -744,6 +782,149 @@ const componentSchemas: Record<string, JsonSchema> = {
       sentBy: nullable(anyObject),
     },
   },
+  AutopayMandate: {
+    type: "object",
+    properties: {
+      id: { type: "string" },
+      branchId: { type: "string" },
+      status: { type: "string", enum: ["CREATED", "AUTHENTICATED", "ACTIVE", "PENDING", "HALTED", "CANCELLED", "COMPLETED", "EXPIRED"] },
+      plan: { type: "object", properties: { id: { type: "string" }, code: { type: "string" }, name: { type: "string" } } },
+      billingCycle: { type: "string", enum: ["MONTHLY", "YEARLY"] },
+      baseAmount: { type: "string", description: "Per cycle, before tax" },
+      amount: { type: "string", description: "Charged per cycle, tax included" },
+      currency: { type: "string" },
+      authorizationUrl: nullable({ type: "string", description: "Page where the tenant authorises the mandate" }),
+      firstChargeAt: dateTime,
+      chargedCount: { type: "integer" },
+      lastChargedAt: nullable(dateTime),
+      failureReason: nullable({ type: "string" }),
+      gatewaySubscriptionId: { type: "string" },
+      cancelledAt: nullable(dateTime),
+      cancelReason: nullable({ type: "string" }),
+      createdAt: dateTime,
+    },
+  },
+  Ticket: {
+    type: "object",
+    properties: {
+      id: { type: "string" },
+      number: { type: "integer" },
+      reference: { type: "string", example: "#1042" },
+      subject: { type: "string" },
+      category: { type: "string", enum: ["BILLING", "TECHNICAL", "ACCOUNT", "FEATURE_REQUEST", "OTHER"] },
+      priority: { type: "string", enum: ["LOW", "NORMAL", "HIGH", "URGENT"] },
+      status: { type: "string", enum: ["OPEN", "IN_PROGRESS", "WAITING_ON_CUSTOMER", "SOLVED", "CLOSED"] },
+      source: { type: "string", enum: ["TENANT_APP", "STAFF"] },
+      admin: anyObject,
+      branch: nullable(anyObject),
+      requester: anyObject,
+      assignee: nullable(anyObject),
+      sla: {
+        type: "object",
+        properties: {
+          firstReplyDueAt: dateTime,
+          breached: { type: "boolean" },
+          nearBreach: { type: "boolean" },
+          firstReplyMinutes: nullable({ type: "integer" }),
+        },
+      },
+      firstRespondedAt: nullable(dateTime),
+      solvedAt: nullable(dateTime),
+      closedAt: nullable(dateTime),
+      lastMessageAt: dateTime,
+      createdAt: dateTime,
+      messages: { type: "array", items: anyObject, description: "Detail only" },
+    },
+  },
+  MessageTemplate: {
+    type: "object",
+    properties: {
+      id: { type: "string" },
+      name: { type: "string" },
+      language: { type: "string" },
+      category: { type: "string", enum: ["UTILITY", "MARKETING", "AUTHENTICATION"] },
+      status: { type: "string", enum: ["DRAFT", "PENDING", "APPROVED", "REJECTED", "PAUSED", "DISABLED"] },
+      purpose: nullable({ type: "string", enum: Object.keys(MESSAGE_PURPOSES) }),
+      headerText: nullable({ type: "string" }),
+      bodyText: { type: "string" },
+      footerText: nullable({ type: "string" }),
+      exampleValues: { type: "array", items: { type: "string" } },
+      providerTemplateId: nullable({ type: "string" }),
+      rejectionReason: nullable({ type: "string" }),
+      submittedAt: nullable(dateTime),
+      lastSyncedAt: nullable(dateTime),
+    },
+  },
+  MessageLog: {
+    type: "object",
+    properties: {
+      id: { type: "string" },
+      templateName: { type: "string" },
+      purpose: nullable({ type: "string" }),
+      recipient: { type: "string" },
+      status: { type: "string", enum: ["QUEUED", "SENT", "DELIVERED", "READ", "FAILED"] },
+      errorCode: nullable({ type: "string" }),
+      errorMessage: nullable({ type: "string" }),
+      cost: nullable({ type: "string" }),
+      sentAt: nullable(dateTime),
+      deliveredAt: nullable(dateTime),
+      readAt: nullable(dateTime),
+      failedAt: nullable(dateTime),
+      admin: nullable(anyObject),
+      branch: nullable(anyObject),
+    },
+  },
+  DeliveryCounts: {
+    type: "object",
+    properties: {
+      total: { type: "integer" },
+      sent: { type: "integer", description: "Accepted by WhatsApp" },
+      delivered: { type: "integer" },
+      read: { type: "integer" },
+      failed: { type: "integer" },
+      deliveryRate: nullable({ type: "number" }),
+      readRate: nullable({ type: "number" }),
+      failureRate: nullable({ type: "number" }),
+    },
+  },
+  WebhookEvent: {
+    type: "object",
+    properties: {
+      id: { type: "string" },
+      source: { type: "string", enum: ["RAZORPAY", "WHATSAPP"] },
+      eventId: nullable({ type: "string" }),
+      eventType: { type: "string" },
+      status: { type: "string", enum: ["RECEIVED", "PROCESSED", "IGNORED", "FAILED"] },
+      error: nullable({ type: "string" }),
+      attempts: { type: "integer" },
+      processedAt: nullable(dateTime),
+      createdAt: dateTime,
+    },
+  },
+  OnboardingRow: {
+    type: "object",
+    properties: {
+      tenant: anyObject,
+      stage: { type: "string", enum: ["SIGNED_UP", "LOGGED_IN", "SET_UP", "FIRST_BILL", "ACTIVE"] },
+      stuck: { type: "boolean" },
+      daysSinceSignup: { type: "integer" },
+      nextStep: { type: "string" },
+      checklist: {
+        type: "object",
+        properties: {
+          loggedIn: { type: "boolean" },
+          servicesAdded: { type: "integer" },
+          staffAdded: { type: "integer" },
+          branches: { type: "integer" },
+          firstBillAt: nullable(dateTime),
+          bills: { type: "integer" },
+          billsLast7Days: { type: "integer" },
+        },
+      },
+      daysToFirstBill: nullable({ type: "integer" }),
+      lastNudge: nullable(anyObject),
+    },
+  },
   AuditLogFilters: {
     type: "object",
     properties: {
@@ -777,6 +958,8 @@ type Auth =
   | "none"
   | "user" // any signed-in user
   | "refresh-cookie"
+  | "tenant" // signed-in business owner, manager or employee
+  | "signature" // public, checked by the provider's signature header
   | { area: PermissionArea; level: PermissionLevel }; // platform staff permission
 
 interface Operation {
@@ -821,7 +1004,7 @@ const buildOperation = (op: Operation) => {
   ];
 
   const permission = typeof op.auth === "object" ? op.auth : null;
-  const needsBearer = op.auth === "user" || permission !== null;
+  const needsBearer = op.auth === "user" || op.auth === "tenant" || permission !== null;
 
   const permissionNote = permission
     ? `**Permission:** \`${permission.area}\` ≥ \`${permission.level}\` (platform staff, password already changed).`
@@ -829,7 +1012,11 @@ const buildOperation = (op: Operation) => {
       ? "**Auth:** refresh-token cookie (`co_owner_refresh_token`), set by login."
       : op.auth === "user"
         ? "**Auth:** any signed-in user."
-        : "**Auth:** public.";
+        : op.auth === "tenant"
+          ? "**Auth:** tenant-side user (`ADMIN`, `MANAGER` or `EMPLOYEE`) from `POST /api/v1/auth/login`."
+          : op.auth === "signature"
+            ? "**Auth:** public; the request must carry the provider's signature header."
+            : "**Auth:** public.";
 
   const successStatus = String(op.status ?? 200);
 
@@ -861,7 +1048,8 @@ const buildOperation = (op: Operation) => {
   };
 
   if (op.body || op.query || op.params) responses["400"] = errorResponse("Validation failed");
-  if (op.auth !== "none") responses["401"] = errorResponse("Missing, invalid or expired token");
+  if (op.auth === "signature") responses["401"] = errorResponse("Bad or missing signature");
+  else if (op.auth !== "none") responses["401"] = errorResponse("Missing, invalid or expired token");
   if (needsBearer) responses["403"] = errorResponse("Not allowed (permission, inactive account, or password change required)");
   if (op.params) responses["404"] = errorResponse("Not found");
 
@@ -888,7 +1076,8 @@ const buildOperation = (op: Operation) => {
 // ---------------------------------------------------------------------------
 
 const P = (area: PermissionArea, level: PermissionLevel) => ({ area, level });
-const { TENANTS, BILLING, STAFF, AUDIT_LOG, FEATURE_FLAGS } = PermissionArea;
+const { TENANTS, BILLING, STAFF, AUDIT_LOG, FEATURE_FLAGS, DASHBOARD, MESSAGING } = PermissionArea;
+const TICKETS_AREA = PermissionArea.TICKETS;
 const { VIEW, EDIT, FULL } = PermissionLevel;
 
 const AUTH = "/api/v1/auth";
@@ -906,6 +1095,16 @@ const SUB_TAG = "Branch subscriptions";
 const BILLING_PATH = "/api/v1/super-admin/billing";
 const BIL_TAG = "Billing and collections";
 const TENANT_BRANCH = `${TENANTS_PATH}/branches/:branchId`;
+const RZP_TAG = "Razorpay (payment links and autopay)";
+const DASH = "/api/v1/super-admin/dashboard";
+const ONB = "/api/v1/super-admin/onboarding";
+const TICKETS = "/api/v1/super-admin/tickets";
+const SUPPORT = "/api/v1/support/tickets";
+const TKT_TAG = "Support tickets (staff)";
+const TKT_APP_TAG = "Support tickets (tenant app)";
+const MSG = "/api/v1/super-admin/messaging";
+const MSG_TAG = "Messaging (WhatsApp)";
+const SYSTEM = "/api/v1/super-admin/system";
 const PAYMENT_CHOICE_NOTE =
   "When money is due, send `paymentStatus` (SUCCESS = already received, PENDING = goes to the pending-payments list for verification) and `paymentMethod`.";
 
@@ -933,6 +1132,12 @@ const operations: Operation[] = [
     body: superAdminLoginSchema, data: ref("TokenResponse"), setsCookie: true,
   },
   {
+    method: "post", path: `${AUTH}/login`, tag: "Auth", auth: "none",
+    summary: "Tenant-side login (business owner, manager, employee)",
+    description: "Same tokens as the staff login. Staff of a suspended or deleted business get 403; platform staff must use the super-admin login. `user.business` gives the tenant (and the branch, for managers and employees). Rate limited: 10 tries per 15 minutes per e-mail and IP (429).",
+    body: superAdminLoginSchema, data: ref("TokenResponse"), setsCookie: true,
+  },
+  {
     method: "post", path: `${AUTH}/refresh`, tag: "Auth", auth: "refresh-cookie",
     summary: "Refresh the access token",
     description: "Rotates the refresh-token cookie.",
@@ -953,6 +1158,7 @@ const operations: Operation[] = [
             platformRole: nullable(enumOf(PlatformRole)),
             permissions: ref("PermissionMap"),
             mustChangePassword: { type: "boolean" },
+            impersonatedBy: nullable({ type: "string", description: "Staff id during a view-as-tenant session" }),
           },
         },
       },
@@ -1508,9 +1714,313 @@ const operations: Operation[] = [
   },
   {
     method: "post", path: `${BILLING_PATH}/branches/:branchId/remind`, tag: BIL_TAG, auth: P(BILLING, EDIT),
-    summary: "Send a payment reminder e-mail now",
-    description: "Picks the message from the branch's state: trial ending, renewal due, overdue (in grace) or inactive. 409 if the branch has already renewed or nothing applies. 502 if the e-mail could not be sent (the attempt is still logged). Audited as `BILLING_REMINDER_SENT`.",
-    params: billingBranchIdParamSchema, body: sendReminderSchema, status: 201, data: ref("BillingReminder"),
+    summary: "Send a payment reminder now (e-mail and/or WhatsApp)",
+    description: "Picks the message from the branch's state: trial ending, renewal due, overdue (in grace) or inactive. `channel`: `EMAIL`, `WHATSAPP` or `BOTH` (default; WhatsApp is skipped, and listed in `skipped`, when it is not set up). 409 if the branch has already renewed, nothing applies, or nothing could be sent on the chosen channel. 502 if every attempt failed (attempts are still logged). Audited as `BILLING_REMINDER_SENT`.",
+    params: billingBranchIdParamSchema, body: sendReminderSchema, status: 201,
+    data: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["DUE_SOON", "TRIAL_ENDING", "PAST_DUE", "EXPIRED"] },
+        reminders: { type: "array", items: ref("BillingReminder") },
+        skipped: { type: "array", items: { type: "object", properties: { channel: { type: "string" }, reason: { type: "string" } } } },
+      },
+    },
+  },
+
+  // ---- Razorpay ----
+  {
+    method: "post", path: `${BILLING_PATH}/payments/:paymentId/payment-link`, tag: RZP_TAG, auth: P(BILLING, EDIT),
+    summary: "Create a Razorpay payment link for a pending payment",
+    description: "For a PENDING payment of a PENDING subscription. With `notify: true` (default) Razorpay e-mails / texts the link to the tenant. The link is valid 14 days. When it is paid, the Razorpay webhook marks the payment SUCCESS, starts the subscription and issues the invoice. Asking again returns the same link (200). Rejecting the payment cancels the link. Audited as `PAYMENT_LINK_CREATED`.",
+    params: billingPaymentIdParamSchema, body: paymentLinkSchema, status: 201,
+    data: { type: "object", properties: { paymentId: { type: "string" }, linkId: { type: "string" }, url: { type: "string" }, reused: { type: "boolean" }, notified: { type: "boolean" } } },
+  },
+  {
+    method: "get", path: `${BILLING_PATH}/autopay`, tag: RZP_TAG, auth: P(BILLING, VIEW),
+    summary: "List autopay mandates",
+    query: autopayListQuerySchema, data: { type: "array", items: ref("AutopayMandate") }, paginated: true,
+  },
+  {
+    method: "get", path: `${BILLING_PATH}/branches/:branchId/autopay`, tag: RZP_TAG, auth: P(BILLING, VIEW),
+    summary: "Autopay of one branch (current mandate and history)",
+    params: billingBranchIdParamSchema,
+    data: { type: "object", properties: { branch: anyObject, razorpayConfigured: { type: "boolean" }, current: nullable(ref("AutopayMandate")), history: { type: "array", items: ref("AutopayMandate") } } },
+  },
+  {
+    method: "post", path: `${BILLING_PATH}/branches/:branchId/autopay`, tag: RZP_TAG, auth: P(BILLING, EDIT),
+    summary: "Set up autopay (UPI autopay / card / e-mandate)",
+    description: "Creates a Razorpay subscription and returns `authorizationUrl`: share it with the tenant, who authorises the mandate once. The first charge is when the current paid period (or trial) ends; during grace, at once. Each charge becomes a renewal row, payment and invoice through the webhook, and the renewal reminders stop. Renews the current (or scheduled) plan; `planCode` + `billingCycle` are needed only for a branch on a trial or with no paid plan. A plan change or cancellation cancels the mandate. 409 if one is already open or a payment is pending. Audited as `AUTOPAY_SET_UP`.",
+    params: billingBranchIdParamSchema, body: setUpAutopaySchema, status: 201, data: ref("AutopayMandate"),
+  },
+  {
+    method: "post", path: `${BILLING_PATH}/branches/:branchId/autopay/cancel`, tag: RZP_TAG, auth: P(BILLING, FULL),
+    summary: "Cancel autopay",
+    description: "Cancels the Razorpay subscription at once. The branch keeps its paid period and gets renewal reminders again. Audited as `AUTOPAY_CANCELLED`.",
+    params: billingBranchIdParamSchema, body: cancelAutopaySchema, data: ref("AutopayMandate"),
+  },
+
+  // ---- Webhooks ----
+  {
+    method: "post", path: "/api/v1/webhooks/razorpay", tag: "Webhooks", auth: "signature",
+    summary: "Razorpay webhook",
+    description: "Set this URL in the Razorpay dashboard with the secret in RAZORPAY_WEBHOOK_SECRET, and enable `payment_link.paid`, `payment.failed` and the `subscription.*` events. Checked with `X-Razorpay-Signature`; duplicates (same `X-Razorpay-Event-Id`) are dropped. Events are stored, answered with 200 at once and processed in the background (see System > webhook events).",
+  },
+  {
+    method: "get", path: "/api/v1/webhooks/whatsapp", tag: "Webhooks", auth: "none",
+    summary: "WhatsApp webhook verification (Meta)",
+    description: "Meta calls this once with `hub.mode=subscribe`, `hub.verify_token` (must equal WHATSAPP_VERIFY_TOKEN) and `hub.challenge`, which is echoed back.",
+  },
+  {
+    method: "post", path: "/api/v1/webhooks/whatsapp", tag: "Webhooks", auth: "signature",
+    summary: "WhatsApp webhook (delivery status, template review)",
+    description: "Subscribe the app to the `messages` and `message_template_status_update` fields. Checked with `X-Hub-Signature-256` (WHATSAPP_APP_SECRET).",
+  },
+
+  // ---- Dashboard ----
+  {
+    method: "get", path: `${DASH}/summary`, tag: "Dashboard", auth: P(DASHBOARD, VIEW),
+    summary: "KPI cards",
+    description: "MRR (before tax; yearly = price / 12) and active tenants, each against the start of the range; new and churned tenants; trial conversion; overdue branches; revenue collected in the range.",
+    query: dashboardSummaryQuerySchema, data: anyObject,
+  },
+  {
+    method: "get", path: `${DASH}/mrr-movement`, tag: "Dashboard", auth: P(DASHBOARD, VIEW),
+    summary: "MRR by month: new, expansion, contraction, churn",
+    description: "Calendar months in India. The current month is `partial`. Rebuilt from the subscription history.",
+    query: mrrMovementQuerySchema, data: anyObject,
+  },
+  {
+    method: "get", path: `${DASH}/revenue-by-industry`, tag: "Dashboard", auth: P(DASHBOARD, VIEW),
+    summary: "MRR and active tenants by industry", data: anyObject,
+  },
+  {
+    method: "get", path: `${DASH}/tenants-by-plan`, tag: "Dashboard", auth: P(DASHBOARD, VIEW),
+    summary: "Tenants, branches and MRR by plan", data: anyObject,
+  },
+  {
+    method: "get", path: `${DASH}/at-risk`, tag: "Dashboard", auth: P(DASHBOARD, VIEW),
+    summary: "Tenants at risk of leaving, with reasons",
+    description: "Reasons: PAST_DUE, RECENTLY_EXPIRED, AUTOPAY_FAILING, TRIAL_ENDING (3 days), INACTIVE_OWNER (14 days), SUPPORT_ISSUES (high / urgent or late tickets), MESSAGE_FAILURES (20%+ failed this week). Score 0-100; `meta.byReason` counts each reason.",
+    query: atRiskQuerySchema, data: { type: "array", items: anyObject }, paginated: true,
+  },
+
+  // ---- Onboarding ----
+  {
+    method: "get", path: `${ONB}/summary`, tag: "Onboarding", auth: P(TENANTS, VIEW),
+    summary: "Onboarding funnel, activation rate, time to first bill, stuck",
+    description: "Stages: SIGNED_UP > LOGGED_IN (set own password) > SET_UP (a service and a staff member) > FIRST_BILL > ACTIVE (5 bills, one in the last 7 days). Stuck: not active after 7 days (14 days after the first bill). Covers tenants who signed up in `range`.",
+    query: onboardingSummaryQuerySchema, data: anyObject,
+  },
+  {
+    method: "get", path: `${ONB}/pipeline`, tag: "Onboarding", auth: P(TENANTS, VIEW),
+    summary: "Pipeline (kanban) rows",
+    description: "`meta.columns` counts each stage and STUCK. Stuck tenants come first.",
+    query: onboardingPipelineQuerySchema, data: { type: "array", items: ref("OnboardingRow") }, paginated: true,
+  },
+  {
+    method: "post", path: `${ONB}/:adminId/nudge`, tag: "Onboarding", auth: P(TENANTS, EDIT),
+    summary: "Nudge a tenant to their next step",
+    description: "E-mail and / or WhatsApp (template purpose ONBOARDING_NUDGE). 409 if the tenant is already active or was nudged in the last 24 hours (send `force: true`). 502 if nothing could be sent. Audited as `TENANT_NUDGED`.",
+    params: tenantIdParamSchema, body: nudgeSchema, status: 201, data: anyObject,
+  },
+
+  // ---- Tickets (staff) ----
+  {
+    method: "get", path: `${TICKETS}/summary`, tag: TKT_TAG, auth: P(TICKETS_AREA, VIEW),
+    summary: "Ticket counters (open, unassigned, mine, near SLA, breached, first reply time)",
+    description: "First-reply SLA by priority: URGENT 2 h, HIGH 8 h, NORMAL 24 h, LOW 72 h. Near SLA = due within 2 hours.",
+    data: anyObject,
+  },
+  {
+    method: "get", path: `${TICKETS}/assignees`, tag: TKT_TAG, auth: P(TICKETS_AREA, VIEW),
+    summary: "Staff who can be assigned tickets, with their open count", data: { type: "array", items: anyObject },
+  },
+  {
+    method: "get", path: TICKETS, tag: TKT_TAG, auth: P(TICKETS_AREA, VIEW),
+    summary: "Ticket queue",
+    description: "`tab`: all, mine, unassigned, near_sla, solved; `meta.tabs` has the count of each. `search` matches #number, subject, business or requester.",
+    query: staffTicketListQuerySchema, data: { type: "array", items: ref("Ticket") }, paginated: true,
+  },
+  {
+    method: "post", path: TICKETS, tag: TKT_TAG, auth: P(TICKETS_AREA, EDIT),
+    summary: "Log a ticket for a tenant (from a call or chat)",
+    description: "`requesterId` defaults to the tenant's owner and must belong to the tenant. Audited as `TICKET_CREATED`.",
+    body: staffCreateTicketSchema, status: 201, data: ref("Ticket"),
+  },
+  {
+    method: "get", path: `${TICKETS}/:ticketId`, tag: TKT_TAG, auth: P(TICKETS_AREA, VIEW),
+    summary: "Ticket with all messages (internal notes included)",
+    params: ticketIdParamSchema, data: ref("Ticket"),
+  },
+  {
+    method: "patch", path: `${TICKETS}/:ticketId`, tag: TKT_TAG, auth: P(TICKETS_AREA, EDIT),
+    summary: "Change status, priority, category or assignee",
+    description: "`assigneeId: null` unassigns. A new priority moves the first-reply deadline if nobody has replied. SOLVED tickets close by themselves after 5 days. Audited as `TICKET_UPDATED`.",
+    params: ticketIdParamSchema, body: updateTicketSchema, data: ref("Ticket"),
+  },
+  {
+    method: "post", path: `${TICKETS}/:ticketId/messages`, tag: TKT_TAG, auth: P(TICKETS_AREA, EDIT),
+    summary: "Reply to the tenant, or add an internal note",
+    description: "A public reply counts as the first response, takes an unassigned ticket, sets WAITING_ON_CUSTOMER (unless `status` is given) and e-mails the requester (and WhatsApp, purpose TICKET_REPLY). `isInternal: true` notes are never shown to the tenant. Audited as `TICKET_REPLIED` / `TICKET_NOTE_ADDED`.",
+    params: ticketIdParamSchema, body: staffMessageSchema, status: 201, data: anyObject,
+  },
+
+  // ---- Tickets (tenant app) ----
+  {
+    method: "get", path: SUPPORT, tag: TKT_APP_TAG, auth: "tenant",
+    summary: "My tickets",
+    description: "Owners see all their business's tickets, managers their branch's (and their own), employees their own.",
+    query: tenantTicketListQuerySchema, data: { type: "array", items: anyObject }, paginated: true,
+  },
+  {
+    method: "post", path: SUPPORT, tag: TKT_APP_TAG, auth: "tenant",
+    summary: "Raise a ticket",
+    description: "Managers and employees raise it for their own branch; owners may pick a `branchId`.",
+    body: tenantCreateTicketSchema, status: 201, data: anyObject,
+  },
+  {
+    method: "get", path: `${SUPPORT}/:ticketId`, tag: TKT_APP_TAG, auth: "tenant",
+    summary: "Ticket with the conversation (no internal notes; staff shown as Koowner Support)",
+    params: ticketIdParamSchema, data: anyObject,
+  },
+  {
+    method: "post", path: `${SUPPORT}/:ticketId/messages`, tag: TKT_APP_TAG, auth: "tenant",
+    summary: "Reply",
+    description: "Reopens a WAITING_ON_CUSTOMER or SOLVED ticket. 409 on a closed ticket.",
+    params: ticketIdParamSchema, body: tenantMessageSchema, status: 201, data: anyObject,
+  },
+  {
+    method: "post", path: `${SUPPORT}/:ticketId/close`, tag: TKT_APP_TAG, auth: "tenant",
+    summary: "Close my ticket", params: ticketIdParamSchema, data: anyObject,
+  },
+
+  // ---- Messaging ----
+  {
+    method: "get", path: `${MSG}/summary`, tag: MSG_TAG, auth: P(MESSAGING, VIEW),
+    summary: "Sent, delivered, read, failed and cost (default: last 30 days)",
+    description: "Delivery rate = delivered / sent. Cost uses the rates in messaging settings and Meta's pricing info from the webhooks. `byPurpose` and `byDay` (India dates) are included.",
+    query: messagingSummaryQuerySchema, data: { allOf: [ref("DeliveryCounts"), anyObject] },
+  },
+  {
+    method: "get", path: `${MSG}/tenants`, tag: MSG_TAG, auth: P(MESSAGING, VIEW),
+    summary: "Delivery per tenant (worst first) with a quality grade",
+    description: "`quality`: HIGH (< 5% failed), MEDIUM (5-20%), LOW (20%+).",
+    query: messagingTenantsQuerySchema, data: { type: "array", items: anyObject }, paginated: true,
+  },
+  {
+    method: "get", path: `${MSG}/logs`, tag: MSG_TAG, auth: P(MESSAGING, VIEW),
+    summary: "Message log",
+    query: messageLogQuerySchema, data: { type: "array", items: ref("MessageLog") }, paginated: true,
+  },
+  {
+    method: "get", path: `${MSG}/settings`, tag: MSG_TAG, auth: P(MESSAGING, VIEW),
+    summary: "Messaging settings",
+    description: "`whatsappConfigured` / `templatesConfigured` say whether the server has the Meta keys.",
+    data: anyObject,
+  },
+  {
+    method: "put", path: `${MSG}/settings`, tag: MSG_TAG, auth: P(MESSAGING, FULL),
+    summary: "Update messaging settings",
+    description: "`whatsappEnabled` is the master switch for every WhatsApp send (400 if the server has no keys). Rates are per conversation in INR, for the cost estimate. Audited as `MESSAGING_SETTINGS_UPDATED`.",
+    body: updateMessagingSettingsSchema, data: anyObject,
+  },
+  {
+    method: "get", path: `${MSG}/purposes`, tag: MSG_TAG, auth: P(MESSAGING, VIEW),
+    summary: "System message purposes and the variables each template must use",
+    data: { type: "array", items: anyObject },
+  },
+  {
+    method: "get", path: `${MSG}/templates`, tag: MSG_TAG, auth: P(MESSAGING, VIEW),
+    summary: "List templates", query: templateListQuerySchema, data: { type: "array", items: ref("MessageTemplate") },
+  },
+  {
+    method: "post", path: `${MSG}/templates`, tag: MSG_TAG, auth: P(MESSAGING, EDIT),
+    summary: "Create a template (draft)",
+    description: "Placeholders are {{1}}, {{2}} ... in order, with one example value each. A `purpose` links it to a system message; its variable count must match (see /purposes). One template per purpose. Submit it to Meta afterwards. Audited as `TEMPLATE_CREATED`.",
+    body: createTemplateSchema, status: 201, data: ref("MessageTemplate"),
+  },
+  {
+    method: "post", path: `${MSG}/templates/sync`, tag: MSG_TAG, auth: P(MESSAGING, EDIT),
+    summary: "Pull review states from Meta",
+    description: "Webhooks also update states as Meta reviews. Audited as `TEMPLATES_SYNCED`.",
+    data: anyObject,
+  },
+  {
+    method: "get", path: `${MSG}/templates/:templateId`, tag: MSG_TAG, auth: P(MESSAGING, VIEW),
+    summary: "Template detail", params: templateIdParamSchema, data: ref("MessageTemplate"),
+  },
+  {
+    method: "patch", path: `${MSG}/templates/:templateId`, tag: MSG_TAG, auth: P(MESSAGING, EDIT),
+    summary: "Edit a template",
+    description: "Content can change only while DRAFT or REJECTED (a rejected one goes back to DRAFT). `purpose` can always change. Audited as `TEMPLATE_UPDATED`.",
+    params: templateIdParamSchema, body: updateTemplateSchema, data: ref("MessageTemplate"),
+  },
+  {
+    method: "post", path: `${MSG}/templates/:templateId/submit`, tag: MSG_TAG, auth: P(MESSAGING, EDIT),
+    summary: "Submit a draft to Meta for review",
+    description: "Needs WHATSAPP_BUSINESS_ACCOUNT_ID. 502 with Meta's message if Meta refuses it. Audited as `TEMPLATE_SUBMITTED`.",
+    params: templateIdParamSchema, data: ref("MessageTemplate"),
+  },
+  {
+    method: "delete", path: `${MSG}/templates/:templateId`, tag: MSG_TAG, auth: P(MESSAGING, FULL),
+    summary: "Delete a template",
+    description: "Also deleted on Meta if it was submitted. A template already used for messages is only DISABLED. Audited as `TEMPLATE_DELETED`.",
+    params: templateIdParamSchema, data: anyObject,
+  },
+  {
+    method: "post", path: `${MSG}/test`, tag: MSG_TAG, auth: P(MESSAGING, EDIT),
+    summary: "Send a test message with an approved template",
+    description: "Works even while `whatsappEnabled` is off, so templates can be tried first. 502 if WhatsApp refuses it (logged). Audited as `TEST_MESSAGE_SENT`.",
+    body: testMessageSchema, status: 201, data: anyObject,
+  },
+
+  // ---- System ----
+  {
+    method: "get", path: `${SYSTEM}/status`, tag: "System", auth: P(MESSAGING, VIEW),
+    summary: "System status",
+    description: "OK / DEGRADED / DOWN with a list of `issues`; database latency, integrations, the subscription job's last run, background tasks, webhooks, failed messages and reminders (24 h), and request latency (p50 / p95 / p99, last 15 minutes, this process).",
+    data: anyObject,
+  },
+  {
+    method: "get", path: `${SYSTEM}/webhook-events`, tag: "System", auth: P(MESSAGING, VIEW),
+    summary: "Webhook events received",
+    query: webhookEventListQuerySchema, data: { type: "array", items: ref("WebhookEvent") }, paginated: true,
+  },
+  {
+    method: "post", path: `${SYSTEM}/webhook-events/:eventId/retry`, tag: "System", auth: P(MESSAGING, FULL),
+    summary: "Process a failed webhook event again",
+    description: "409 if it is already processed. Audited as `WEBHOOK_RETRIED`.",
+    params: webhookEventIdParamSchema, data: ref("WebhookEvent"),
+  },
+
+  // ---- Danger zone ----
+  {
+    method: "post", path: `${TENANTS_PATH}/:adminId/impersonate`, tag: "Danger zone", auth: P(TENANTS, FULL),
+    summary: "View as tenant (read-only, 15 minutes)",
+    description: "Returns an access token for the tenant's owner account. Every request other than GET is refused (403), and the tenant sees the session in their device list. Use it in the tenant app; there is no refresh. Audited as `TENANT_IMPERSONATED`.",
+    params: tenantIdParamSchema, body: impersonateSchema, status: 201, data: anyObject,
+  },
+  {
+    method: "get", path: `${TENANTS_PATH}/:adminId/impersonations`, tag: "Danger zone", auth: P(TENANTS, VIEW),
+    summary: "View-as-tenant sessions of a tenant (last 50)", params: tenantIdParamSchema, data: { type: "array", items: anyObject },
+  },
+  {
+    method: "post", path: `${TENANTS_PATH}/impersonations/:impersonationId/end`, tag: "Danger zone", auth: P(TENANTS, EDIT),
+    summary: "End a view-as-tenant session now",
+    description: "Audited as `IMPERSONATION_ENDED`.",
+    params: impersonationIdParamSchema, data: anyObject,
+  },
+  {
+    method: "get", path: `${TENANTS_PATH}/:adminId/export-data`, tag: "Danger zone", auth: P(TENANTS, FULL),
+    summary: "Export everything stored for the tenant (JSON download)",
+    description: "Profile, branches, staff accounts, subscriptions, payments, invoices, customers, employees, catalogue, appointments, sales, expenses, taxes, tickets (no internal notes) and messages. No passwords. Audited as `TENANT_DATA_EXPORTED`.",
+    params: tenantIdParamSchema, data: anyObject,
+  },
+  {
+    method: "delete", path: `${TENANTS_PATH}/:adminId`, tag: "Danger zone", auth: P(TENANTS, FULL),
+    summary: "Delete a tenant",
+    description: "`confirmBusinessName` must match the business name. Cannot be undone from the API: open subscriptions are cancelled, pending payments closed, autopay and payment links cancelled, branches removed, the owner and all staff disabled with their e-mail and phone freed, sessions revoked, open tickets closed. Records (payments, invoices) are kept. Export the data first if needed. Audited as `TENANT_DELETED`.",
+    params: tenantIdParamSchema, body: deleteTenantSchema, data: anyObject,
   },
 
   // ---- Staff and roles ----
@@ -1616,6 +2126,15 @@ export const buildOpenApiDocument = () => ({
     { name: "Billing and collections", description: "Dues, payments, refunds, invoices (PDF), reminders and billing settings." },
     { name: "Plans and free trial", description: "Plans are subscribed to per branch, billed monthly or yearly." },
     { name: "Industries and feature flags", description: "Industry packs and the per-plan / per-industry feature matrix." },
+    { name: "Razorpay (payment links and autopay)", description: "Needs RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET; 503 until they are set." },
+    { name: "Dashboard", description: "MRR, tenants, churn, trials, revenue by industry and plan, at-risk tenants." },
+    { name: "Onboarding", description: "Pipeline worked out from what each tenant has done; nudges by e-mail and WhatsApp." },
+    { name: "Support tickets (staff)", description: "The super-admin ticket queue." },
+    { name: "Support tickets (tenant app)", description: "Raised by business owners, managers and employees." },
+    { name: "Messaging (WhatsApp)", description: "Meta Cloud API: templates, delivery analytics, settings." },
+    { name: "System", description: "System status and webhook events." },
+    { name: "Webhooks", description: "Called by Razorpay and Meta, not by the frontend." },
+    { name: "Danger zone", description: "View as tenant (read-only), export all data, delete a tenant." },
     { name: "Staff and roles" },
     { name: "Audit log", description: "Read-only. Audit entries cannot be edited or deleted." },
   ],

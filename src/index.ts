@@ -20,6 +20,11 @@ import industryRouter from "./routes/industry.routes.js";
 import featureFlagRouter from "./routes/feature-flag.routes.js";
 import tenantRouter from "./routes/super-admin.tenant.routes.js";
 import billingRouter from "./routes/billing.routes.js";
+import webhookRouter from "./routes/webhook.routes.js";
+import { staffTicketRouter, tenantTicketRouter } from "./routes/ticket.routes.js";
+import { messagingRouter, systemRouter } from "./routes/messaging.routes.js";
+import { dashboardRouter, onboardingRouter } from "./routes/dashboard.routes.js";
+import { requestMetrics } from "./middlewares/metrics.middleware.js";
 import { startTrialExpiryJob, stopTrialExpiryJob } from "./jobs/trial-expiry.job.js";
 import swaggerUi from "swagger-ui-express";
 import { buildOpenApiDocument } from "./docs/openapi.js";
@@ -38,6 +43,11 @@ app.set("trust proxy", 1);
 // logger rigister 
 app.use(corsConfig)
 app.use(requestLogger)
+app.use(requestMetrics)
+
+// Razorpay and Meta webhooks need the raw body (signature check), so they
+// are mounted before the JSON parser.
+app.use("/api/v1/webhooks", webhookRouter);
 
 //middlewares 
 app.use(cookieParser())
@@ -112,6 +122,18 @@ app.use("/api/v1/super-admin/tenants", tenantRouter);
 // Billing and collections (invoices, refunds, dues, reminders)
 app.use("/api/v1/super-admin/billing", billingRouter);
 
+// Dashboard and onboarding
+app.use("/api/v1/super-admin/dashboard", dashboardRouter);
+app.use("/api/v1/super-admin/onboarding", onboardingRouter);
+
+// Support tickets: staff queue, and the tenant app's Help section
+app.use("/api/v1/super-admin/tickets", staffTicketRouter);
+app.use("/api/v1/support/tickets", tenantTicketRouter);
+
+// WhatsApp messaging and system status
+app.use("/api/v1/super-admin/messaging", messagingRouter);
+app.use("/api/v1/super-admin/system", systemRouter);
+
 
 
 // Handle unknown routes
@@ -131,8 +153,9 @@ const startServer = async (): Promise<void> => {
       logger.info(`Server running on port ${envConfig.PORT}`);
     });
 
-    // Background jobs
-    startTrialExpiryJob();
+    // Background jobs (RUN_JOBS=false turns them off in this process)
+    if (envConfig.RUN_JOBS) startTrialExpiryJob();
+    else logger.info("Background jobs are off in this process (RUN_JOBS=false)");
 
     // Graceful shutdown
     const shutdown = async (signal: string): Promise<void> => {

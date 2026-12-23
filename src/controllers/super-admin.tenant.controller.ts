@@ -13,6 +13,7 @@ import {
   recordAudit,
 } from "../services/audit-log.service.js";
 import { createAdmin, updateAdmin } from "../services/super-admin.admin.service.js";
+import { retireAutopay } from "../services/razorpay-billing.service.js";
 import { createBranch, updateBranchService } from "../services/super-admin.branch.service.js";
 import {
   activateTenant,
@@ -356,13 +357,17 @@ export const changePlanController = asyncHandler(async (req, res) => {
     PAYMENT_PENDING: "Plan change created. It starts when the payment is verified",
   } as const;
 
+  // An autopay mandate was set up for the old plan's amount: stop it.
+  const autopay = await retireAutopay(branchId, `Plan changed to ${quote.newPlan.name} (${quote.billingCycle.toLowerCase()})`);
+
   sendResponse(res, HttpStatus.OK, {
-    message: messages[result.outcome],
+    message: messages[result.outcome] + (autopay?.cancelled ? ". Autopay was cancelled; set it up again for the new plan" : ""),
     data: {
       outcome: result.outcome,
       quote,
       subscription: result.subscription,
       payment: result.payment,
+      autopay,
     },
   });
 });
@@ -441,12 +446,15 @@ export const cancelSubscriptionController = asyncHandler(async (req, res) => {
     { summary: body.reason, metadata: { cancelled: result.cancelled, endsAt: result.endsAt } }
   );
 
+  // No renewal is wanted any more: stop autopay too.
+  const autopay = await retireAutopay(branchId, `Subscription cancelled: ${body.reason}`);
+
   sendResponse(res, HttpStatus.OK, {
     message:
       body.when === "NOW"
         ? "Subscription cancelled. The branch is now inactive"
         : "Subscription will end at the end of the current period",
-    data: { when: result.when, endsAt: result.endsAt, cancelled: result.cancelled },
+    data: { when: result.when, endsAt: result.endsAt, cancelled: result.cancelled, autopay },
   });
 });
 

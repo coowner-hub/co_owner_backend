@@ -115,6 +115,7 @@ export interface TokenPayload {
   sessionId: string;
   organizationId?: string;
   branchId?: string;
+  impersonatorId?: string; // "View as tenant": the platform staff member
 }
 
 export interface CustomJwtPayload extends JwtPayload {
@@ -124,6 +125,7 @@ export interface CustomJwtPayload extends JwtPayload {
   sessionId: string;
   organizationId?: string;
   branchId?: string;
+  impersonatorId?: string;
   tokenType: "access" | "refresh";
 }
 

@@ -3,7 +3,7 @@ import { Request, Response } from "express";
 import envConfig from "../config/env.config.js";
 import sendResponse from "../utils/api-response.js";
 import asyncHandler from "../utils/async-handler.js";
-import { changePassword, forgotPassword, getActiveSessions, logoutAllDevices, logoutAuthSession, refreshAuthSession, resetPassword, revokeDeviceSession, superAdminLogin } from "../services/auth.service.js";
+import { changePassword, forgotPassword, getActiveSessions, logoutAllDevices, logoutAuthSession, refreshAuthSession, resetPassword, revokeDeviceSession, superAdminLogin, tenantLogin } from "../services/auth.service.js";
 import UnauthorizedError from "../utils/errors/unauthorized-error.js";
 import HttpStatus from "../constants/http-status.js";
 import ValidationError from "../utils/errors/validation-error.js";
@@ -57,6 +57,25 @@ export const superAdminLoginController = asyncHandler(
 );
 
 
+
+// Tenant side: business owners, managers and employees.
+export const tenantLoginController = asyncHandler(async (req: Request, res: Response) => {
+  const { email, password } = req.body as { email: string; password: string };
+
+  const result = await tenantLogin({
+    email: email.trim().toLowerCase(),
+    password,
+    userAgent: req.get("user-agent") || undefined,
+    ipAddress: req.ip,
+  });
+
+  res.cookie(REFRESH_COOKIE_NAME, result.refreshToken, refreshCookieOptions);
+
+  return sendResponse(res, HttpStatus.OK, {
+    message: "Login successful",
+    data: { accessToken: result.accessToken, tokenType: "Bearer", expiresIn: 900, user: result.user },
+  });
+});
 
 export const changePasswordController = asyncHandler(
   async (req: Request, res: Response) => {
@@ -141,6 +160,8 @@ export const meController = asyncHandler(
       // Only meaningful for platform staff; every area is NONE for other roles.
       permissions: getPermissions(req.user.platformRole),
       mustChangePassword: req.user.mustChangePassword,
+      // Set during "View as tenant": the staff member looking, read-only.
+      impersonatedBy: req.user.impersonatedBy ?? null,
     };
 
     return sendResponse(res, HttpStatus.OK, {

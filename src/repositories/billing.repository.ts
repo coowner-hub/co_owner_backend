@@ -448,13 +448,15 @@ export const findReminderCandidates = (now: Date, maxDays: number, take: number)
         status: { not: "SUSPENDED" },
         admin: { deletedAt: null, status: "ACTIVE" },
         subscriptions: { none: { OR: [{ status: "PENDING" }, { status: "ACTIVE", startsAt: { gt: now } }] } },
+        // Autopay renews by itself: no "please renew" reminders.
+        autopayMandates: { none: { status: { in: ["AUTHENTICATED", "ACTIVE"] } } },
       },
     },
     select: {
       ...dueRowSelect,
       reminders: {
-        where: { trigger: "AUTO", channel: "EMAIL" },
-        select: { daysBefore: true, status: true, attempts: true },
+        where: { trigger: "AUTO" },
+        select: { channel: true, daysBefore: true, status: true, attempts: true },
       },
     },
     orderBy: { endsAt: "asc" },

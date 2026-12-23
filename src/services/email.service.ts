@@ -83,3 +83,20 @@ export interface BillingEmail {
 export const sendBillingEmail = async ({ to, subject, text, html }: BillingEmail): Promise<void> => {
   await transporter.sendMail({ from: envConfig.MAIL_FROM, to, subject, text, html });
 };
+
+const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
+
+// A plain notice from Koowner (ticket replies, onboarding nudges ...):
+// a greeting, paragraphs and a sign-off, as text and simple HTML.
+export const sendNoticeEmail = async (input: { to: string; subject: string; greetingName: string; paragraphs: string[] }) => {
+  const text = [`Hello ${input.greetingName},`, "", ...input.paragraphs.flatMap((p) => [p, ""]), "Koowner Team"].join("\n");
+  const html = `
+    <div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto;">
+      <h2>Koowner</h2>
+      <p>Hello ${escapeHtml(input.greetingName)},</p>
+      ${input.paragraphs.map((p) => `<p style="white-space: pre-line;">${escapeHtml(p)}</p>`).join("\n      ")}
+      <p>Koowner Team</p>
+    </div>`;
+
+  await transporter.sendMail({ from: envConfig.MAIL_FROM, to: input.to, subject: input.subject, text, html });
+};

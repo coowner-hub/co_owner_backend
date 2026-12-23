@@ -149,9 +149,10 @@ export const reminderListQuerySchema = paginationQuerySchema.extend({
 
 export const sendReminderSchema = z
   .object({
-    channel: z.enum(["EMAIL"]).default("EMAIL"), // WhatsApp comes with messaging
+    // BOTH: e-mail, plus WhatsApp when it is set up (skipped otherwise).
+    channel: z.enum(["EMAIL", "WHATSAPP", "BOTH"]).default("BOTH"),
   })
-  .default({ channel: "EMAIL" }); // the body may be left out
+  .default({ channel: "BOTH" }); // the body may be left out
 
 export type UpdateBillingSettingsBody = z.infer<typeof updateBillingSettingsSchema>;
 export type DuesQuery = z.infer<typeof duesQuerySchema>;

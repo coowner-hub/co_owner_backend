@@ -480,3 +480,36 @@ export const revokeUserRefreshSession = async (
   return result.count === 1;
 };
 
+
+// Business a tenant-side user works for: the owner's own, or the branch of a
+// manager or employee. Also says whether that business (its owner) is active.
+export const findTenantContextForUser = async (userId: string) => {
+  return prisma.user.findUnique({
+    where: { id: userId },
+    select: {
+      role: true,
+      adminProfile: { select: { businessName: true } },
+      managedBranch: {
+        select: {
+          id: true,
+          name: true,
+          deletedAt: true,
+          admin: { select: { id: true, status: true, deletedAt: true, adminProfile: { select: { businessName: true } } } },
+        },
+      },
+      employeeProfile: {
+        select: {
+          deletedAt: true,
+          branch: {
+            select: {
+              id: true,
+              name: true,
+              deletedAt: true,
+              admin: { select: { id: true, status: true, deletedAt: true, adminProfile: { select: { businessName: true } } } },
+            },
+          },
+        },
+      },
+    },
+  });
+};

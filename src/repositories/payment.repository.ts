@@ -244,3 +244,10 @@ export const rejectPayment = async (
     return rejected;
   });
 };
+
+// The Razorpay link of a payment, if it has one (gatewayOrderId plink_...).
+export const findPaymentGatewayLink = (paymentId: string) =>
+  prisma.subscriptionPayment.findFirst({
+    where: { id: paymentId, gatewayOrderId: { startsWith: "plink_" } },
+    select: { id: true, gatewayOrderId: true },
+  });

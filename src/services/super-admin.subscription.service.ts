@@ -68,8 +68,8 @@ const getActivePlanOrThrow = async (tx: Tx, planCode: string) => {
 };
 
 // What kind of change moving from `from` to (plan, cycle) is.
-const classifyChange = (
-  from: BranchSubscription,
+export const classifyChange = (
+  from: Pick<BranchSubscription, "billingCycle" | "planId" | "pricePaid">,
   plan: Plan,
   cycle: "MONTHLY" | "YEARLY",
   price: Prisma.Decimal

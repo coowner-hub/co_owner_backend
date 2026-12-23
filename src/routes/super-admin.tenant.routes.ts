@@ -54,6 +54,14 @@ import {
   updateTenantBranchController,
   updateTenantController,
 } from "../controllers/super-admin.tenant.controller.js";
+import {
+  deleteTenantController,
+  endImpersonationController,
+  exportTenantDataController,
+  impersonateTenantController,
+  listImpersonationsController,
+} from "../controllers/tenant-danger.controller.js";
+import { deleteTenantSchema, impersonateSchema, impersonationIdParamSchema } from "../schemas/tenant-danger.schema.js";
 
 const { TENANTS, BILLING } = PermissionArea;
 const { VIEW, EDIT, FULL } = PermissionLevel;
@@ -146,6 +154,14 @@ router.post(
   resumeSubscriptionController
 );
 
+// ---- View as tenant: ending a session (by session ID) ----
+router.post(
+  "/impersonations/:impersonationId/end",
+  tenantsEdit,
+  validate({ params: impersonationIdParamSchema }),
+  endImpersonationController
+);
+
 // ---- One tenant ----
 router.get("/:adminId", tenantsView, validate(tenantParams), getTenantController);
 router.patch(
@@ -197,6 +213,22 @@ router.post(
   addTenantNoteController
 );
 router.get("/:adminId/branches", tenantsView, validate(tenantParams), listTenantBranchesController);
+
+// ---- Danger zone ----
+router.post(
+  "/:adminId/impersonate",
+  tenantsFull,
+  validate({ ...tenantParams, body: impersonateSchema }),
+  impersonateTenantController
+);
+router.get("/:adminId/impersonations", tenantsView, validate(tenantParams), listImpersonationsController);
+router.get("/:adminId/export-data", tenantsFull, validate(tenantParams), exportTenantDataController);
+router.delete(
+  "/:adminId",
+  tenantsFull,
+  validate({ ...tenantParams, body: deleteTenantSchema }),
+  deleteTenantController
+);
 router.post(
   "/:adminId/branches",
   tenantsEdit,

@@ -35,6 +35,7 @@ import type {
   InvoiceListQuery,
   RefundPaymentBody,
   ReminderListQuery,
+  SendReminderBody,
   UpdateBillingSettingsBody,
 } from "../schemas/billing.schema.js";
 
@@ -181,21 +182,27 @@ export const listRemindersController = asyncHandler(async (req, res) => {
 
 export const remindBranchController = asyncHandler(async (req, res) => {
   const branchId = param(req, "branchId");
-  const { reminder } = await remindBranch(branchId, actorId(req));
+  const { channel } = req.body as SendReminderBody;
+  const { kind, reminders, skipped } = await remindBranch(branchId, actorId(req), channel);
 
   await auditBranchAction(getAuditContext(req), AuditAction.BILLING_REMINDER_SENT, branchId, {
-    summary: `${reminder.kind.replace(/_/g, " ").toLowerCase()} reminder by e-mail: ${reminder.status.toLowerCase()}`,
-    metadata: { reminderId: reminder.id, kind: reminder.kind, status: reminder.status, channel: reminder.channel },
+    summary: `${kind.replace(/_/g, " ").toLowerCase()} reminder: ${reminders
+      .map((r) => `${r.channel === "EMAIL" ? "e-mail" : "WhatsApp"} ${r.status.toLowerCase()}`)
+      .join(", ")}`,
+    metadata: { kind, reminders: reminders.map((r) => ({ id: r.id, channel: r.channel, status: r.status })), skipped },
   });
 
-  // The attempt is logged (reminder history) and audited; tell the caller it failed.
-  if (reminder.status === "FAILED") {
+  const data = { kind, reminders, skipped };
+
+  // Every attempt is logged (reminder history) and audited; tell the caller if none went out.
+  if (reminders.every((reminder) => reminder.status === "FAILED")) {
     throw new ApiError({
       statusCode: HttpStatus.BAD_GATEWAY,
-      message: "The reminder e-mail could not be sent. Check the mail settings and try again",
-      errors: { reminderId: reminder.id },
+      message: "The reminder could not be sent. Check the mail / WhatsApp settings and try again",
+      errors: data,
     });
   }
 
-  sendResponse(res, HttpStatus.CREATED, { message: `Reminder sent to ${reminder.recipient}`, data: reminder });
+  const sentTo = reminders.filter((r) => r.status === "SENT").map((r) => r.recipient);
+  sendResponse(res, HttpStatus.CREATED, { message: `Reminder sent to ${sentTo.join(" and ")}`, data });
 });

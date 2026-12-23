@@ -26,7 +26,8 @@ import {
   revokeRefreshSession,
   revokeAllRefreshSessions,
   findActiveRefreshSessions,
-  revokeUserRefreshSession
+  revokeUserRefreshSession,
+  findTenantContextForUser,
 } from "../repositories/auth.repository.js";
 
 
@@ -337,3 +338,59 @@ export const revokeDeviceSession = async (
   }
 };
 
+
+// Login for the tenant side: business owners (ADMIN), branch managers and
+// employees. Platform staff use /auth/super-admin/login instead.
+export const tenantLogin = async ({ email, password, userAgent, ipAddress }: SuperAdminLoginInput) => {
+  const user = await findUserByEmail(email);
+  const invalid = () => new ApiError({ statusCode: HttpStatus.UNAUTHORIZED, message: "Invalid email or password" });
+
+  if (!user || user.deletedAt) throw invalid();
+  if (!(await comparePassword(password, user.passwordHash))) throw invalid();
+
+  if (user.role === UserRole.SUPER_ADMIN) {
+    throw new ForbiddenError("Platform staff sign in through the super admin portal");
+  }
+
+  if (user.status !== "ACTIVE") throw new ForbiddenError("Your account is not active");
+
+  const context = await findTenantContextForUser(user.id);
+  const branch = context?.managedBranch ?? context?.employeeProfile?.branch ?? null;
+
+  // Staff of a suspended or deleted business cannot sign in (same rule as authenticate).
+  if (user.role !== UserRole.ADMIN) {
+    if (!branch || branch.deletedAt || context?.employeeProfile?.deletedAt) {
+      throw new ForbiddenError("Your account is not linked to an active branch");
+    }
+    if (branch.admin.status !== "ACTIVE" || branch.admin.deletedAt) {
+      throw new ForbiddenError("Your business account is suspended. Contact the owner");
+    }
+  }
+
+  const sessionId = randomUUID();
+  const accessToken = generateAccessToken({ userId: user.id, email: user.email, role: user.role, sessionId });
+  const refreshToken = generateRefreshToken(user.id, sessionId);
+
+  await createRefreshSession({ sessionId, userId: user.id, refreshToken, userAgent, ipAddress });
+
+  return {
+    accessToken,
+    refreshToken,
+    user: {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+      status: user.status,
+      mustChangePassword: user.mustChangePassword,
+      business:
+        user.role === UserRole.ADMIN
+          ? { adminId: user.id, businessName: context?.adminProfile?.businessName ?? null, branch: null }
+          : {
+              adminId: branch!.admin.id,
+              businessName: branch!.admin.adminProfile?.businessName ?? null,
+              branch: { id: branch!.id, name: branch!.name },
+            },
+    },
+  };
+};

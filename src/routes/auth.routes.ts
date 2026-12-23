@@ -11,7 +11,9 @@ import {
   resetPasswordController,
   revokeDeviceSessionController,
   superAdminLoginController,
+  tenantLoginController,
 } from "../controllers/auth.controller.js";
+import { loginRateLimit, passwordResetRateLimit } from "../middlewares/rate-limit.middleware.js";
 import validate from "../middlewares/validate.middleware.js";
 import { changePasswordSchema, forgotPasswordSchema, resetPasswordSchema, sessionRemoveSchema, superAdminLoginSchema } from "../schemas/auth.schema.js";
 import { authenticate } from "../middlewares/auth.middleware.js";
@@ -22,8 +24,17 @@ const authRouter = Router();
 
 authRouter.post(
   "/super-admin/login",
+  loginRateLimit,
   validate({body : superAdminLoginSchema}),
   superAdminLoginController
+);
+
+// Tenant side: business owners (ADMIN), branch managers and employees.
+authRouter.post(
+  "/login",
+  loginRateLimit,
+  validate({ body: superAdminLoginSchema }),
+  tenantLoginController
 );
 
 authRouter.post(
@@ -42,6 +53,7 @@ authRouter.get(
 
 authRouter.post(
   "/forgot-password",
+  passwordResetRateLimit,
   validate({ body: forgotPasswordSchema }),
   forgotPasswordController
 );

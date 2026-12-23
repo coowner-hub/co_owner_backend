@@ -211,6 +211,82 @@ enum FlagScope {
   INDUSTRY
 }
 
+// Razorpay subscription (UPI autopay / card / e-mandate) of a branch.
+enum AutopayStatus {
+  CREATED       // link sent, tenant has not authorised the mandate yet
+  AUTHENTICATED // mandate authorised, first charge not made yet
+  ACTIVE        // charging every cycle
+  PENDING       // a charge failed, Razorpay is retrying
+  HALTED        // all retries failed; branch falls back to reminders
+  CANCELLED
+  COMPLETED
+  EXPIRED       // the tenant never authorised the link
+}
+
+enum WebhookSource {
+  RAZORPAY
+  WHATSAPP
+}
+
+enum WebhookEventStatus {
+  RECEIVED
+  PROCESSED
+  IGNORED // valid but nothing to do (unknown event, already handled)
+  FAILED
+}
+
+enum TicketStatus {
+  OPEN                // waiting for Koowner staff
+  IN_PROGRESS
+  WAITING_ON_CUSTOMER // staff replied, waiting for the tenant
+  SOLVED              // closes by itself after a few days unless the tenant replies
+  CLOSED
+}
+
+enum TicketPriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+
+enum TicketCategory {
+  BILLING
+  TECHNICAL
+  ACCOUNT
+  FEATURE_REQUEST
+  OTHER
+}
+
+enum TicketSource {
+  TENANT_APP // raised by an admin, manager or employee
+  STAFF      // logged by Koowner staff on a tenant's behalf
+}
+
+enum TemplateCategory {
+  UTILITY
+  MARKETING
+  AUTHENTICATION
+}
+
+// Mirrors Meta's template review states (DRAFT = not submitted yet).
+enum TemplateStatus {
+  DRAFT
+  PENDING
+  APPROVED
+  REJECTED
+  PAUSED
+  DISABLED
+}
+
+enum MessageStatus {
+  QUEUED
+  SENT
+  DELIVERED
+  READ
+  FAILED
+}
+
 
 // ----------------------------------------------------------------------------
 // AUTH / USERS
@@ -266,6 +342,18 @@ model User {
   refundsMade      PaymentRefund[]         @relation("RefundCreator")         // platform staff
   billingReminders BillingReminder[]       @relation("ReminderTenant")        // role = ADMIN
   remindersSent    BillingReminder[]       @relation("ReminderSender")        // platform staff
+  autopaySetUp     AutopayMandate[]        @relation("AutopayCreator")        // platform staff
+  tenantTickets    SupportTicket[]         @relation("TicketTenant")          // role = ADMIN
+  requestedTickets SupportTicket[]         @relation("TicketRequester")
+  assignedTickets  SupportTicket[]         @relation("TicketAssignee")        // platform staff
+  ticketMessages   TicketMessage[]         @relation("TicketMessageAuthor")
+  messageTemplates MessageTemplate[]       @relation("TemplateCreator")       // platform staff
+  messageLogs      MessageLog[]            @relation("MessageTenant")         // role = ADMIN
+  messagesSent     MessageLog[]            @relation("MessageSender")         // platform staff
+  onboardingNudges OnboardingNudge[]       @relation("NudgeTenant")           // role = ADMIN
+  nudgesSent       OnboardingNudge[]       @relation("NudgeSender")           // platform staff
+  impersonations   ImpersonationSession[]  @relation("ImpersonationStaff")    // platform staff
+  impersonatedBy   ImpersonationSession[]  @relation("ImpersonationTenant")   // role = ADMIN
 
   @@index([role, status])
 }
@@ -440,6 +528,8 @@ model Plan {
   scheduledSubscriptions Subscription[] @relation("SubscriptionScheduledPlan")
   trialSettings TrialSettings[]
   flagRules     FeatureFlagRule[]
+  autopayMandates AutopayMandate[]
+  gatewayPlans    GatewayPlan[]
 }
 
 // Free-trial settings, decided by the super admin. Single row (id = 1).
@@ -650,9 +740,13 @@ model SubscriptionPayment {
   recordedById String? // super admin who marked it paid
   recordedBy   User?   @relation("PaymentRecorder", fields: [recordedById], references: [id])
 
-  // gateway payments (Razorpay / Stripe) - for later
+  // gateway payments (Razorpay). For a payment link, gatewayOrderId is the
+  // link id (plink_...) and gatewayLinkUrl the page the tenant pays on.
   gateway          String?
   gatewayOrderId   String?
+  gatewayLinkUrl   String?
+  autopayMandateId String?
+  autopayMandate   AutopayMandate? @relation(fields: [autopayMandateId], references: [id])
   gatewayPaymentId String? @unique
   gatewaySignature String?
   gatewayResponse  Json?
@@ -672,6 +766,249 @@ model SubscriptionPayment {
 
   @@index([subscriptionId])
   @@index([status])
+  @@index([gatewayOrderId])
+}
+
+// A branch's Razorpay subscription: the tenant authorises a mandate once and
+// each renewal is charged automatically. The amount is fixed when it is set
+// up (plan price + GST at that time); a plan change needs a new mandate.
+model AutopayMandate {
+  id           String        @id @default(cuid())
+  branchId     String
+  branch       Branch        @relation(fields: [branchId], references: [id])
+  planId       String
+  plan         Plan          @relation(fields: [planId], references: [id])
+  billingCycle BillingCycle
+  baseAmount   Decimal       @db.Decimal(10, 2) // per cycle, before tax
+  amount       Decimal       @db.Decimal(10, 2) // per cycle, charged (tax included)
+  currency     String        @default("INR")
+  status       AutopayStatus @default(CREATED)
+
+  gatewayPlanId         String
+  gatewaySubscriptionId String  @unique // sub_...
+  shortUrl              String? // page where the tenant authorises the mandate
+  startAt               DateTime // first charge
+  chargedCount          Int      @default(0)
+  lastChargedAt         DateTime?
+  failureReason         String?
+
+  cancelledAt  DateTime?
+  cancelReason String?
+  createdById  String
+  createdBy    User     @relation("AutopayCreator", fields: [createdById], references: [id])
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  payments SubscriptionPayment[]
+
+  @@index([branchId, status])
+}
+
+// Razorpay plans created for autopay, reused for the same plan, cycle and amount.
+model GatewayPlan {
+  id            String       @id @default(cuid())
+  gateway       String       @default("razorpay")
+  planId        String
+  plan          Plan         @relation(fields: [planId], references: [id])
+  billingCycle  BillingCycle
+  amount        Decimal      @db.Decimal(10, 2) // tax included
+  gatewayPlanId String       @unique
+  createdAt     DateTime     @default(now())
+
+  @@unique([gateway, planId, billingCycle, amount])
+}
+
+// Every webhook call received (Razorpay, WhatsApp). Kept for idempotency,
+// retries and the system-status page.
+model WebhookEvent {
+  id          String             @id @default(cuid())
+  source      WebhookSource
+  eventId     String?            // provider's event id, when it sends one
+  eventType   String
+  status      WebhookEventStatus @default(RECEIVED)
+  payload     Json
+  error       String?
+  attempts    Int                @default(0)
+  processedAt DateTime?
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+
+  @@unique([source, eventId])
+  @@index([source, status, createdAt])
+  @@index([createdAt])
+}
+
+// ----------------------------------------------------------------------------
+// SUPPORT TICKETS
+// ----------------------------------------------------------------------------
+
+// Raised by a tenant's admin, manager or employee (or logged by staff for
+// them); worked and closed by Koowner staff.
+model SupportTicket {
+  id       String         @id @default(cuid())
+  number   Int            @unique @default(autoincrement()) // shown as #1042
+  subject  String
+  category TicketCategory @default(OTHER)
+  priority TicketPriority @default(NORMAL)
+  status   TicketStatus   @default(OPEN)
+  source   TicketSource
+
+  adminId     String  // tenant
+  admin       User    @relation("TicketTenant", fields: [adminId], references: [id])
+  branchId    String?
+  branch      Branch? @relation(fields: [branchId], references: [id])
+  requesterId String  // who raised it (admin, manager or employee)
+  requester   User    @relation("TicketRequester", fields: [requesterId], references: [id])
+  assigneeId  String? // platform staff
+  assignee    User?   @relation("TicketAssignee", fields: [assigneeId], references: [id])
+
+  slaDueAt         DateTime  // first reply due (from priority)
+  firstRespondedAt DateTime?
+  solvedAt         DateTime?
+  closedAt         DateTime?
+  lastMessageAt    DateTime  @default(now())
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  messages TicketMessage[]
+
+  @@index([status, slaDueAt])
+  @@index([adminId, createdAt])
+  @@index([assigneeId, status])
+  @@index([requesterId, createdAt])
+}
+
+model TicketMessage {
+  id         String        @id @default(cuid())
+  ticketId   String
+  ticket     SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  authorId   String
+  author     User          @relation("TicketMessageAuthor", fields: [authorId], references: [id])
+  body       String
+  isInternal Boolean       @default(false) // staff-only note, never shown to the tenant
+  createdAt  DateTime      @default(now())
+
+  @@index([ticketId, createdAt])
+}
+
+// ----------------------------------------------------------------------------
+// MESSAGING (WhatsApp through the Meta Cloud API)
+// ----------------------------------------------------------------------------
+
+// Single row (id = 1), edited by the super admin.
+model MessagingSettings {
+  id                 Int     @id @default(1)
+  whatsappEnabled    Boolean @default(false) // master switch for sending
+  defaultCountryCode String  @default("91")  // added to 10-digit numbers
+  // Price per conversation, for the cost estimate (INR).
+  marketingRate      Decimal @default(0.7846) @db.Decimal(10, 4)
+  utilityRate        Decimal @default(0.115) @db.Decimal(10, 4)
+  authenticationRate Decimal @default(0.115) @db.Decimal(10, 4)
+  updatedAt          DateTime @updatedAt
+}
+
+// A WhatsApp message template. Templates must be approved by Meta before use.
+// `purpose` links a template to a system message (e.g. BILLING_DUE_SOON); the
+// variables each purpose fills are listed in src/constants/messaging.ts.
+model MessageTemplate {
+  id                 String           @id @default(cuid())
+  name               String           // lowercase_with_underscores, as on Meta
+  language           String           @default("en")
+  category           TemplateCategory
+  status             TemplateStatus   @default(DRAFT)
+  purpose            String?          @unique
+  headerText         String?
+  bodyText           String           // with {{1}}, {{2}} ... placeholders
+  footerText         String?
+  exampleValues      String[]         @default([]) // sample values for {{1}}... (Meta review)
+  providerTemplateId String?
+  rejectionReason    String?
+  submittedAt        DateTime?
+  lastSyncedAt       DateTime?
+  createdById        String
+  createdBy          User             @relation("TemplateCreator", fields: [createdById], references: [id])
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  logs MessageLog[]
+
+  @@unique([name, language])
+}
+
+// One row per WhatsApp message sent (or tried). Status follows Meta's webhooks.
+model MessageLog {
+  id                String            @id @default(cuid())
+  adminId           String?           // tenant
+  admin             User?             @relation("MessageTenant", fields: [adminId], references: [id])
+  branchId          String?
+  branch            Branch?           @relation(fields: [branchId], references: [id])
+  templateId        String?
+  template          MessageTemplate?  @relation(fields: [templateId], references: [id])
+  templateName      String
+  purpose           String?
+  category          TemplateCategory?
+  recipient         String            // E.164 without "+", e.g. 919876543210
+  variables         String[]          @default([])
+  status            MessageStatus     @default(QUEUED)
+  providerMessageId String?           @unique // wamid...
+  errorCode         String?
+  errorMessage      String?
+  billable          Boolean?
+  pricingCategory   String?
+  cost              Decimal?          @db.Decimal(10, 4)
+  sentById          String?           // staff, for test sends
+  sentBy            User?             @relation("MessageSender", fields: [sentById], references: [id])
+  sentAt            DateTime?
+  deliveredAt       DateTime?
+  readAt            DateTime?
+  failedAt          DateTime?
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+
+  @@index([adminId, createdAt])
+  @@index([status, createdAt])
+  @@index([createdAt])
+}
+
+// ----------------------------------------------------------------------------
+// ONBOARDING AND IMPERSONATION
+// ----------------------------------------------------------------------------
+
+// "Nudge" messages sent to tenants stuck in onboarding.
+model OnboardingNudge {
+  id        String          @id @default(cuid())
+  adminId   String
+  admin     User            @relation("NudgeTenant", fields: [adminId], references: [id])
+  stage     String          // onboarding stage when sent
+  channel   ReminderChannel
+  recipient String
+  status    ReminderStatus
+  error     String?
+  sentById  String?
+  sentBy    User?           @relation("NudgeSender", fields: [sentById], references: [id])
+  createdAt DateTime        @default(now())
+
+  @@index([adminId, createdAt])
+}
+
+// "View as tenant": a short, read-only session as the tenant's owner, opened
+// by platform staff with a reason. sessionId is the RefreshToken row used.
+model ImpersonationSession {
+  id        String    @id @default(cuid())
+  staffId   String
+  staff     User      @relation("ImpersonationStaff", fields: [staffId], references: [id])
+  adminId   String
+  admin     User      @relation("ImpersonationTenant", fields: [adminId], references: [id])
+  reason    String
+  sessionId String    @unique
+  expiresAt DateTime
+  endedAt   DateTime?
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime  @default(now())
+
+  @@index([adminId, createdAt])
+  @@index([staffId, createdAt])
 }
 
 // ----------------------------------------------------------------------------
@@ -721,6 +1058,9 @@ model Branch {
   auditLogs       AuditLog[]
   invoices        Invoice[]
   billingReminders BillingReminder[]
+  autopayMandates AutopayMandate[]
+  tickets         SupportTicket[]
+  messageLogs     MessageLog[]
 
   @@unique([adminId, code])
   @@index([adminId, status])

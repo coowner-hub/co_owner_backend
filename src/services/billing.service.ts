@@ -43,7 +43,7 @@ import ConflictError from "../utils/errors/conflict-error.js";
 import NotFoundError from "../utils/errors/not-found-error.js";
 import { getPagination, getPaginationMeta } from "../utils/pagination.js";
 import { renderInvoicePdf } from "./invoice-pdf.service.js";
-import { renewalAmount, sendManualReminder } from "./billing-reminder.service.js";
+import { renewalAmount, sendManualReminder, type ReminderChannelChoice } from "./billing-reminder.service.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const ZERO = new Prisma.Decimal(0);
@@ -346,7 +346,7 @@ export const listReminders = async (query: ReminderListQuery) => {
 };
 
 // "Remind" button: picks what to remind about from the branch's state.
-export const remindBranch = async (branchId: string, actorId: string) => {
+export const remindBranch = async (branchId: string, actorId: string, channel: ReminderChannelChoice = "BOTH") => {
   const branch = await prisma.branch.findFirst({
     where: { id: branchId, deletedAt: null, admin: { deletedAt: null } },
     select: { id: true, name: true, adminId: true },
@@ -378,7 +378,13 @@ export const remindBranch = async (branchId: string, actorId: string) => {
   const row = await findDueSubscriptionForBranch(branchId, target.id);
   if (!row) throw new NotFoundError("Subscription not found");
 
-  const reminder = await sendManualReminder(target.kind, row, actorId);
+  const result = await sendManualReminder(target.kind, row, actorId, channel);
 
-  return { branch, reminder };
+  if (result.reminders.length === 0) {
+    throw new ConflictError(
+      `Nothing was sent: ${result.skipped.map((item) => `${item.channel.toLowerCase()}: ${item.reason}`).join("; ")}`
+    );
+  }
+
+  return { branch, ...result };
 };

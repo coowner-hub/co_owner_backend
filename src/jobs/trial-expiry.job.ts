@@ -13,6 +13,7 @@ import {
 import { getBillingSettings } from "../repositories/billing-settings.repository.js";
 import { recordAudit } from "../services/audit-log.service.js";
 import { sendDueReminders } from "../services/billing-reminder.service.js";
+import { closeSolvedTickets } from "../services/ticket.service.js";
 
 // Subscription housekeeping, every 15 minutes:
 // 1. Ends free trials whose endsAt has passed.
@@ -21,7 +22,8 @@ import { sendDueReminders } from "../services/billing-reminder.service.js";
 // 3. A paid period that ran out with no renewal becomes PAST_DUE: the branch
 //    keeps working for BillingSettings.graceDays (0 = expires at once).
 // 4. PAST_DUE rows whose grace is over become EXPIRED; the branch INACTIVE.
-// 5. Sends the "ends in N days" reminder e-mails.
+// 5. Sends the "ends in N days" reminders (e-mail, and WhatsApp when set up).
+// 6. Closes support tickets left SOLVED for a few days.
 // Runs in-process for now; it is idempotent, so several instances can run it
 // at once. Move to the job scheduler when it exists.
 
@@ -30,6 +32,26 @@ const BATCH_SIZE = 200;
 
 let timer: NodeJS.Timeout | null = null;
 let running = false;
+
+// Last run, for the system-status page.
+interface JobRun {
+  startedAt: string;
+  finishedAt: string | null;
+  durationMs: number | null;
+  results: Record<string, unknown>;
+  failedSteps: string[];
+}
+
+let lastRun: JobRun | null = null;
+let failedSteps: string[] = [];
+
+export const getJobStatus = () => ({
+  enabled: timer !== null,
+  intervalMinutes: INTERVAL_MS / 60_000,
+  running,
+  lastRun,
+  nextRunAt: lastRun && timer ? new Date(new Date(lastRun.startedAt).getTime() + INTERVAL_MS).toISOString() : null,
+});
 
 const expireEndedTrials = async (now: Date): Promise<number> => {
   let expired = 0;
@@ -181,6 +203,7 @@ const step = async <T>(name: string, run: () => Promise<T>, fallback: T): Promis
   try {
     return await run();
   } catch (error) {
+    failedSteps.push(name);
     logger.error({ err: error, step: name }, "Subscription job step failed");
     return fallback;
   }
@@ -191,6 +214,9 @@ export const expireTrials = async (): Promise<number> => {
   running = true;
 
   let expired = 0;
+  const started = new Date();
+  failedSteps = [];
+  lastRun = { startedAt: started.toISOString(), finishedAt: null, durationMs: null, results: {}, failedSteps: [] };
 
   try {
     const now = new Date();
@@ -199,6 +225,18 @@ export const expireTrials = async (): Promise<number> => {
     const lapsed = await step("pastDue", () => markLapsedPeriods(now), { pastDue: 0, expired: 0 });
     const graceExpired = await step("grace", () => expireEndedGrace(now), 0);
     const reminders = await step("reminders", () => sendDueReminders(new Date()), { sent: 0, failed: 0 });
+    const tickets = await step("tickets", () => closeSolvedTickets(new Date()), 0);
+
+    lastRun.results = {
+      expiredTrials: expired,
+      closedPaidPeriods: closed,
+      pastDue: lapsed.pastDue,
+      expiredWithoutGrace: lapsed.expired,
+      graceExpired,
+      remindersSent: reminders.sent,
+      remindersFailed: reminders.failed,
+      ticketsClosed: tickets,
+    };
 
     if (expired + closed + lapsed.pastDue + lapsed.expired + graceExpired + reminders.sent + reminders.failed > 0) {
       logger.info(
@@ -218,6 +256,9 @@ export const expireTrials = async (): Promise<number> => {
     logger.error({ err: error }, "Subscription job failed");
   } finally {
     running = false;
+    lastRun.finishedAt = new Date().toISOString();
+    lastRun.durationMs = Date.now() - started.getTime();
+    lastRun.failedSteps = failedSteps;
   }
 
   return expired;

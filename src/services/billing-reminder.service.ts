@@ -1,5 +1,7 @@
 import logger from "../config/logger.js";
-import type { BillingSettings, ReminderKind, ReminderTrigger } from "../../generated/prisma/client.js";
+import type { BillingSettings, ReminderChannel, ReminderKind, ReminderTrigger } from "../../generated/prisma/client.js";
+import { REMINDER_PURPOSE } from "../constants/messaging.js";
+import { sendForPurpose } from "./messaging.service.js";
 import {
   createReminderLog,
   findReminderCandidates,
@@ -11,7 +13,8 @@ import { planPriceFor } from "../repositories/subscription.repository.js";
 import { computeTax, formatIstDate } from "../utils/billing-tax.js";
 import { sendBillingEmail } from "./email.service.js";
 
-// Payment reminders. E-mail only for now; WhatsApp is added with messaging.
+// Payment reminders by e-mail, and by WhatsApp when it is set up (an approved
+// template for the reminder's purpose, see constants/messaging.ts).
 // Automatic reminders go out N days before a paid period or trial ends
 // (BillingSettings.reminderDaysBefore). Staff can also send one by hand.
 
@@ -114,35 +117,99 @@ const buildMessage = (kind: ReminderKind, row: DueRowCore, settings: BillingSett
   return { subject, text, html };
 };
 
-const deliver = async (kind: ReminderKind, row: DueRowCore, settings: BillingSettings) => {
+type Delivery = { recipient: string; status: "SENT" | "FAILED"; error: string | null };
+type Skipped = { skipped: string };
+
+const deliverEmail = async (kind: ReminderKind, row: DueRowCore, settings: BillingSettings): Promise<Delivery> => {
   const recipient = row.branch.admin.email;
 
   try {
     await sendBillingEmail({ to: recipient, ...buildMessage(kind, row, settings) });
-    return { recipient, status: "SENT" as const, error: null };
+    return { recipient, status: "SENT", error: null };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.error({ err: error, subscriptionId: row.id, kind }, "Billing reminder e-mail failed");
-    return { recipient, status: "FAILED" as const, error: message.slice(0, 500) };
+    return { recipient, status: "FAILED", error: message.slice(0, 500) };
   }
 };
 
-// Send one reminder now (the "Remind" button).
-export const sendManualReminder = async (kind: ReminderKind, row: DueRow, actorId: string) => {
-  const settings = await getBillingSettings();
-  const result = await deliver(kind, row, settings);
+// The variables of each billing template, in order (see constants/messaging.ts).
+const whatsappVariables = (kind: ReminderKind, row: DueRowCore, settings: BillingSettings) => {
+  const renewal = renewalAmount(row, settings);
+  const amount = renewal ? `${renewal.currency} ${renewal.total.toFixed(2)}` : "-";
+  const base = [row.branch.admin.name, row.branch.name, row.plan.name];
 
-  return createReminderLog({
-    subscriptionId: row.id,
-    branchId: row.branch.id,
+  switch (kind) {
+    case "DUE_SOON":
+      return [...base, formatIstDate(row.endsAt), amount];
+    case "TRIAL_ENDING":
+      return [...base, formatIstDate(row.endsAt)];
+    case "PAST_DUE":
+      return [...base, row.graceEndsAt ? formatIstDate(row.graceEndsAt) : "-", amount];
+    case "EXPIRED":
+      return [...base, amount];
+  }
+};
+
+// WhatsApp is skipped (not logged) when it is off, has no approved template
+// for this reminder, or the tenant has no phone number.
+const deliverWhatsApp = async (
+  kind: ReminderKind,
+  row: DueRowCore,
+  settings: BillingSettings
+): Promise<Delivery | Skipped> => {
+  const result = await sendForPurpose(REMINDER_PURPOSE[kind], {
+    phone: row.branch.admin.phone,
+    variables: whatsappVariables(kind, row, settings),
     adminId: row.branch.admin.id,
-    kind,
-    trigger: "MANUAL" satisfies ReminderTrigger,
-    channel: "EMAIL",
-    daysBefore: null,
-    ...result,
-    sentById: actorId,
+    branchId: row.branch.id,
   });
+
+  if (result.status === "SKIPPED") return { skipped: result.reason };
+  return { recipient: result.recipient, status: result.status, error: result.status === "FAILED" ? result.error : null };
+};
+
+const deliverOn = (channel: ReminderChannel, kind: ReminderKind, row: DueRowCore, settings: BillingSettings) =>
+  channel === "EMAIL" ? deliverEmail(kind, row, settings) : deliverWhatsApp(kind, row, settings);
+
+export type ReminderChannelChoice = "EMAIL" | "WHATSAPP" | "BOTH";
+
+// Send one reminder now (the "Remind" button), on the chosen channels.
+export const sendManualReminder = async (
+  kind: ReminderKind,
+  row: DueRow,
+  actorId: string,
+  choice: ReminderChannelChoice = "BOTH"
+) => {
+  const settings = await getBillingSettings();
+  const channels: ReminderChannel[] = choice === "BOTH" ? ["EMAIL", "WHATSAPP"] : [choice];
+  const reminders = [];
+  const skipped: { channel: ReminderChannel; reason: string }[] = [];
+
+  for (const channel of channels) {
+    const result = await deliverOn(channel, kind, row, settings);
+
+    if ("skipped" in result) {
+      skipped.push({ channel, reason: result.skipped });
+      continue;
+    }
+
+    reminders.push(
+      await createReminderLog({
+        subscriptionId: row.id,
+        branchId: row.branch.id,
+        adminId: row.branch.admin.id,
+        kind,
+        trigger: "MANUAL" satisfies ReminderTrigger,
+        channel,
+        daysBefore: null,
+        ...result,
+        sentById: actorId,
+      })
+    );
+  }
+
+  return { kind, reminders, skipped };
 };
 
 // The reminder day a subscription is at: the smallest configured day that is
@@ -167,37 +234,42 @@ export const sendDueReminders = async (now: Date) => {
 
     if (day === null) continue;
 
-    // Already reminded at this day or a later one (fewer days left)?
-    const done = candidate.reminders.some(
-      (reminder) => reminder.daysBefore !== null && reminder.daysBefore <= day && reminder.status === "SENT"
-    );
-    const gaveUp = candidate.reminders.some(
-      (reminder) => reminder.daysBefore === day && reminder.attempts >= MAX_AUTO_ATTEMPTS
-    );
-
-    if (done || gaveUp) continue;
-
     const kind: ReminderKind = candidate.billingCycle === "TRIAL" ? "TRIAL_ENDING" : "DUE_SOON";
-    const result = await deliver(kind, candidate, settings);
 
-    try {
-      await upsertAutoReminderLog({
-        subscriptionId: candidate.id,
-        branchId: candidate.branch.id,
-        adminId: candidate.branch.admin.id,
-        kind,
-        trigger: "AUTO",
-        channel: "EMAIL",
-        daysBefore: day,
-        ...result,
-        sentById: null,
-      });
-    } catch (error) {
-      logger.error({ err: error, subscriptionId: candidate.id }, "Failed to log billing reminder");
+    // E-mail always; WhatsApp too when it is set up. Each channel keeps its own log.
+    for (const channel of ["EMAIL", "WHATSAPP"] as const) {
+      const mine = candidate.reminders.filter((reminder) => reminder.channel === channel);
+
+      // Already reminded at this day or a later one (fewer days left)?
+      const done = mine.some(
+        (reminder) => reminder.daysBefore !== null && reminder.daysBefore <= day && reminder.status === "SENT"
+      );
+      const gaveUp = mine.some((reminder) => reminder.daysBefore === day && reminder.attempts >= MAX_AUTO_ATTEMPTS);
+
+      if (done || gaveUp) continue;
+
+      const result = await deliverOn(channel, kind, candidate, settings);
+      if ("skipped" in result) continue;
+
+      try {
+        await upsertAutoReminderLog({
+          subscriptionId: candidate.id,
+          branchId: candidate.branch.id,
+          adminId: candidate.branch.admin.id,
+          kind,
+          trigger: "AUTO",
+          channel,
+          daysBefore: day,
+          ...result,
+          sentById: null,
+        });
+      } catch (error) {
+        logger.error({ err: error, subscriptionId: candidate.id, channel }, "Failed to log billing reminder");
+      }
+
+      if (result.status === "SENT") sent++;
+      else failed++;
     }
-
-    if (result.status === "SENT") sent++;
-    else failed++;
   }
 
   return { sent, failed };

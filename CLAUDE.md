@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Koowner backend: a REST API for a multi-branch salon management platform. Express 5 + TypeScript (ESM), PostgreSQL through Prisma 7, using the `@prisma/adapter-pg` driver adapter. The domain model and access rules are documented in the header comment of [prisma/schema.prisma](prisma/schema.prisma). Read it before you touch the data model.
 
-Role hierarchy: `SUPER_ADMIN` (Koowner staff) creates `ADMIN`s (salon owners, also called "tenants"). Each admin owns `Branch`es, and subscriptions are billed **per branch**. Each branch has exactly one `MANAGER` and many `EMPLOYEE`s. Customers are shared across all of one admin's branches. So far only the super-admin surface (`/api/v1/super-admin/...`) and auth are implemented.
+Role hierarchy: `SUPER_ADMIN` (Koowner staff) creates `ADMIN`s (salon owners, also called "tenants"). Each admin owns `Branch`es, and subscriptions are billed **per branch**. Each branch has exactly one `MANAGER` and many `EMPLOYEE`s. Customers are shared across all of one admin's branches. So far the super-admin surface (`/api/v1/super-admin/...`), auth (including the tenant-side login) and the tenant side of support tickets (`/api/v1/support/tickets`) are implemented; the tenant apps themselves are not.
 
 ## Commands
 
@@ -33,6 +33,10 @@ After a fresh clone, or after any schema change, run `prisma generate`. Code imp
 
 [src/config/env.config.ts](src/config/env.config.ts) throws at import time if any required variable is missing. The required variables are `DATABASE_URL`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`, `FRONTEND_URL`, `CLIENT_URL` and `PRODUCTION_CLIENT_URL`. `.env.example` is out of date and does not list them all. CORS ([src/config/cors.config.ts](src/config/cors.config.ts)) accepts `CLIENT_URL`, `PRODUCTION_CLIENT_URL`, same-origin requests, and requests that have no Origin header. The DB adapter is created with `ssl.rejectUnauthorized: false`.
 
+Optional variables (the features they enable answer 503/400 "not configured", or skip WhatsApp sends, while they are missing): `RUN_JOBS` (default true; `false` keeps the subscription job out of this process), `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `RAZORPAY_API_URL`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_BUSINESS_ACCOUNT_ID`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_API_URL`.
+
+**No Redis or RabbitMQ (on purpose, for now).** Background work runs in-process through `runInBackground` ([src/utils/background-task.ts](src/utils/background-task.ts), 3 attempts), and the rate limiter ([src/middlewares/rate-limit.middleware.ts](src/middlewares/rate-limit.middleware.ts)) and request metrics are kept in memory, per process. `config/redis.ts` is an empty placeholder; system status reports both as `NOT_USED`. Don't add either without the user asking.
+
 ## Architecture
 
 Each feature is split into layers. The file names follow the pattern `<entity>.<layer>.ts` (for example `plan.service.ts`), with an `<area>.` prefix on the older super-admin files (for example `super-admin.admin.service.ts`):
@@ -43,14 +47,16 @@ Each feature is split into layers. The file names follow the pattern `<entity>.<
 - **services/**: business rules. They throw the typed errors in `utils/errors/` (`BadRequestError`, `NotFoundError`, `ConflictError`, etc., all subclasses of `ApiError`). The global `errorMiddleware` maps these to their status code; any other error becomes a 500. Stack traces are included only when `NODE_ENV=development`.
 - **repositories/**: all Prisma access, through the singleton `prisma` from [src/config/db.ts](src/config/db.ts). Multi-step writes use `prisma.$transaction(async (tx) => ...)`. For example, `createAdminWithBranch` creates the user, the admin profile, the first branch, a subscription and a payment in one transaction.
 
-`src/dto/`, `src/validations/`, `config/redis.ts` and `middlewares/rate-limit.middleware.ts` are empty placeholders.
+`src/dto/`, `src/validations/` and `config/redis.ts` are empty placeholders.
+
+The newer services (razorpay-billing, webhook, ticket, messaging, dashboard, onboarding, tenant-danger, system) mostly query `prisma` directly instead of going through a repository. Follow the repository rule in new code; move these over when you touch them.
 
 ### Auth model
 
 - Access token: a JWT that lasts 15 minutes and is sent as `Authorization: Bearer`. Refresh token: a JWT that lasts 7 days, is stored in an HttpOnly cookie, and keeps only its **hash** in the `RefreshToken` table. Each `RefreshToken` row is a device session. Both tokens carry `sessionId`, and the refresh token's `jti` must equal `sessionId`.
 - `authenticate` checks the token signature and then calls the DB on every request: the user must exist and have `status === "ACTIVE"`, and the session must not be revoked or expired. This means suspending a user or revoking a session takes effect immediately. It then fills in `req.user` (typed in [src/types/express.d.ts](src/types/express.d.ts)).
 - Users created by a super-admin have `mustChangePassword`. `requirePasswordChangeComplete` blocks them from everything except auth endpoints such as `/auth/change-password`.
-- A suspended tenant blocks its branch staff. `authenticate` rejects a MANAGER or EMPLOYEE whose branch owner is not ACTIVE. Suspending a tenant also revokes the sessions of the owner and all their staff; branch statuses are left unchanged. Any future tenant-side login must apply the same check.
+- A suspended tenant blocks its branch staff. `authenticate` rejects a MANAGER or EMPLOYEE whose branch owner is not ACTIVE. Suspending a tenant also revokes the sessions of the owner and all their staff; branch statuses are left unchanged. `POST /auth/login` is the tenant-side login (ADMIN, MANAGER, EMPLOYEE); it applies the same check, also refuses deleted businesses, and refuses platform staff (they use `/auth/super-admin/login`). Logins are rate-limited (10 per 15 minutes per IP and e-mail) and forgot-password 5 per 15 minutes.
 - `app.set("trust proxy", 1)` is on (the API runs behind Render's proxy), so `req.ip` is the client's IP.
 - Password-reset tokens are also stored hashed (`PasswordResetToken`) and delivered through nodemailer ([src/services/email.service.ts](src/services/email.service.ts)).
 - Roles exist both as the Prisma `Role` enum and as `UserRole` in [src/constants/roles.ts](src/constants/roles.ts). The values match, and code uses both.
@@ -113,10 +119,10 @@ Each feature is split into layers. The file names follow the pattern `<entity>.<
 - **GST:** plan prices exclude tax. When `taxEnabled`, `taxRate`% is added when the payment row is created (`createSubscriptionForBranch` via `taxForBranch`): `amount` is the total, and `taxableAmount` and `taxAmount` are the split. A buyer in the seller's state (branch state, else the tenant's) pays CGST + SGST; otherwise IGST. All calculations are in [src/utils/billing-tax.ts](src/utils/billing-tax.ts). Enabling tax needs the seller's `legalName`, `gstin` and `state`. Plan-change and renewal amounts in services are before tax.
 - **Invoices** are issued automatically by `issueInvoicesForSubscription` (in `activateSubscription`, in `createSubscriptionForBranch` for rows that start ACTIVE, and on the legacy verify path), one per SUCCESS payment. They copy the seller and buyer details, so later edits don't change them. Numbers look like `KO/2026-27/00001`: prefix, Indian financial year, and a global running sequence that is never reused. PDFs are rendered on demand with `pdfkit` ([src/services/invoice-pdf.service.ts](src/services/invoice-pdf.service.ts)) using built-in Helvetica, so amounts are written as "INR" with no rupee sign. Payments made before billing existed get an invoice through `POST /billing/payments/:id/invoice`.
 - **Refunds** are only recorded; money is returned by hand. `refundedAmount` on the payment tracks the total, and the status becomes PARTIALLY_REFUNDED or REFUNDED. A full refund cancels the subscription it paid for if that is still running, upcoming, pending or in grace. Payment states that count as paid: `PAID_PAYMENT_STATUSES` in [src/repositories/invoice.repository.ts](src/repositories/invoice.repository.ts). There are no GST credit notes yet.
-- **Reminders** are e-mail only (WhatsApp comes with messaging) and logged in `BillingReminder`:
+- **Reminders** go by e-mail and WhatsApp (when messaging is set up and an APPROVED template is linked to the purpose; otherwise WhatsApp is skipped and not logged), each logged in `BillingReminder` with its channel. Branches with an AUTHENTICATED or ACTIVE autopay mandate get no automatic renewal reminders:
   - Automatic ones are unique per (subscription, channel, `daysBefore`). A failed one is retried up to 3 times.
   - `reminderDayFor` picks the smallest configured day that is at least the days left, so a branch never gets the 7-day, 3-day and 1-day reminders all at once.
-  - Manual ones (`/remind`) choose TRIAL_ENDING, DUE_SOON, PAST_DUE or EXPIRED from the branch state. A failed send returns 502 but is still logged.
+  - Manual ones (`/remind`) choose TRIAL_ENDING, DUE_SOON, PAST_DUE or EXPIRED from the branch state. `channel` is EMAIL, WHATSAPP or BOTH; skipped channels come back in `skipped`. 409 if nothing could be sent; 502 only if every attempt failed (still logged).
 - When grace ends, the branch is INACTIVE but staff can still log in. The tenant app (not built yet) should show "renew to continue" and let the owner renew.
 
 ### Industries and feature flags
@@ -139,6 +145,39 @@ Each feature is split into layers. The file names follow the pattern `<entity>.<
 - Every platform-admin write must record an audit entry. After the service call succeeds, call `recordAudit(getAuditContext(req), {...})`, or the helpers `auditTenantAction`, `auditBranchAction` and `auditPaymentAction`, which look up the target's label. These are in [src/services/audit-log.service.ts](src/services/audit-log.service.ts). Add new actions, with a UI label, to [src/constants/audit-actions.ts](src/constants/audit-actions.ts).
 - A failed audit write is logged and does not fail the request.
 - `AuditLog` is append-only: never add update or delete code for it.
+
+### Razorpay (payment links and autopay)
+
+- Client in [src/integrations/razorpay.ts](src/integrations/razorpay.ts); billing logic in [src/services/razorpay-billing.service.ts](src/services/razorpay-billing.service.ts). Routes are under `/super-admin/billing`: `payments/:paymentId/payment-link`, `autopay`, `branches/:branchId/autopay` (and `/cancel`).
+- A payment link is for a PENDING payment of a PENDING subscription (`reference_id` = payment id, `gatewayOrderId` = plink id). `payment_link.paid` marks it SUCCESS/RAZORPAY and runs `activateSubscription` (invoice included). Rejecting the payment cancels the link.
+- Autopay = an `AutopayMandate` backed by a Razorpay subscription (`GatewayPlan` caches Razorpay plans by plan, cycle and amount incl. tax). The first charge is at the end of the current paid period or trial. Each `subscription.charged` creates a renewal row via `createSubscriptionForBranch` + `activateSubscription` (idempotent on `gatewayPaymentId`; a pending manual row is cancelled). A plan change or cancellation through the tenant routes calls `retireAutopay`.
+- Webhooks: [src/routes/webhook.routes.ts](src/routes/webhook.routes.ts), mounted at `/api/v1/webhooks` **before `express.json`** (signatures need the raw body). Events are stored in `WebhookEvent` (unique per source + event id), answered at once and processed in the background by [src/services/webhook.service.ts](src/services/webhook.service.ts); failed ones can be retried from `/super-admin/system/webhook-events/:eventId/retry`.
+- To test without real keys, set `RAZORPAY_KEY_ID`/`SECRET`/`WEBHOOK_SECRET` in the test process, point `RAZORPAY_API_URL` at a local mock, and sign webhook bodies with HMAC-SHA256 of the raw body.
+
+### Messaging (WhatsApp, Meta Cloud API)
+
+- Client in [src/integrations/whatsapp.ts](src/integrations/whatsapp.ts); logic in [src/services/messaging.service.ts](src/services/messaging.service.ts); routes `/super-admin/messaging` (area MESSAGING).
+- `MessagingSettings` (id = 1) has the master switch `whatsappEnabled` and per-category rates for cost estimates. System messages are sent by **purpose** (`MESSAGE_PURPOSES` in [src/constants/messaging.ts](src/constants/messaging.ts) fixes each purpose's variables); `sendForPurpose` uses the APPROVED template linked to that purpose and returns SKIPPED when anything is missing. Never send WhatsApp any other way.
+- Templates are created as DRAFT, submitted to Meta, and updated by the `message_template_status_update` webhook or `templates/sync`. Delivery statuses come from the webhook and never move backwards.
+
+### Support tickets
+
+- [src/services/ticket.service.ts](src/services/ticket.service.ts). Staff queue `/super-admin/tickets` (area TICKETS); tenant side `/support/tickets` (ADMIN sees all the business's tickets, MANAGER the branch's plus their own, EMPLOYEE their own).
+- First-reply SLA by priority (URGENT 2 h, HIGH 8 h, NORMAL 24 h, LOW 72 h). A public staff reply sets WAITING_ON_CUSTOMER and notifies the requester (e-mail + WhatsApp TICKET_REPLY); internal notes are never returned to the tenant, where staff appear as "Koowner Support". The job closes SOLVED tickets after 5 days.
+
+### Dashboard and onboarding
+
+- [src/services/dashboard.service.ts](src/services/dashboard.service.ts) (area DASHBOARD) rebuilds MRR at any point in time from the paid subscription rows (before tax, yearly = price / 12), so history needs no snapshots. At-risk scoring combines past due, recent expiry, failing autopay, ending trials, inactive owners, support issues and message failures.
+- [src/services/onboarding.service.ts](src/services/onboarding.service.ts) (area TENANTS) derives each tenant's stage (SIGNED_UP > LOGGED_IN > SET_UP > FIRST_BILL > ACTIVE) from their data; nothing is stored except `OnboardingNudge` rows.
+
+### Danger zone (tenants)
+
+- [src/services/tenant-danger.service.ts](src/services/tenant-danger.service.ts), routes on the tenants router, TENANTS FULL.
+- **View as tenant**: a 15-minute access token for the owner with `impersonatorId`, backed by a `RefreshToken` row and an `ImpersonationSession`. `authenticate` refuses every non-GET request on such a token ("View as tenant is read-only") and `/auth/me` returns `impersonatedBy`.
+- **Export** returns everything stored for the tenant as JSON (no passwords, internal ticket notes or staff notes).
+- **Delete** is a soft, anonymising delete: subscriptions cancelled, autopay and links cancelled, users DISABLED with e-mail rewritten to `deleted+<id>@deleted.koowner.invalid` and phone cleared, sessions revoked, branches SUSPENDED and soft-deleted. Payments and invoices are kept.
+
+[docs/super-admin-operations-api.pdf](docs/super-admin-operations-api.pdf) is the frontend-facing guide to the Razorpay, reminder, dashboard, onboarding, ticket, messaging, system and danger-zone APIs and the tenant login. Update it if you change them.
 
 ### Gotchas
 

@@ -12,6 +12,7 @@ declare global {
 
         sessionId: string;
         mustChangePassword: boolean;
+        impersonatedBy?: string | null; // staff id during "View as tenant" (read-only)
       };
     }
   }

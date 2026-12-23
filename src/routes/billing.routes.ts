@@ -33,6 +33,19 @@ import {
   remindBranchController,
   updateBillingSettingsController,
 } from "../controllers/billing.controller.js";
+import {
+  cancelAutopayController,
+  createPaymentLinkController,
+  getBranchAutopayController,
+  listAutopayController,
+  setUpAutopayController,
+} from "../controllers/razorpay.controller.js";
+import {
+  autopayListQuerySchema,
+  cancelAutopaySchema,
+  paymentLinkSchema,
+  setUpAutopaySchema,
+} from "../schemas/razorpay.schema.js";
 
 // /api/v1/super-admin/billing - collections, invoices, refunds, reminders.
 // The older /super-admin/payments routes (pending list, verify, reject) stay.
@@ -70,7 +83,31 @@ billingRouter.post(
   issueInvoiceController
 );
 
-billingRouter.get("/invoices", validate({ query: invoiceListQuerySchema }), listInvoicesController);
+// Razorpay payment link for a pending payment
+billingRouter.post(
+  "/payments/:paymentId/payment-link",
+  canEdit,
+  validate({ params: billingPaymentIdParamSchema, body: paymentLinkSchema }),
+  createPaymentLinkController
+);
+
+// Autopay (Razorpay subscriptions)
+billingRouter.get("/autopay", validate({ query: autopayListQuerySchema }), listAutopayController);
+billingRouter.get("/branches/:branchId/autopay", validate({ params: billingBranchIdParamSchema }), getBranchAutopayController);
+billingRouter.post(
+  "/branches/:branchId/autopay",
+  canEdit,
+  validate({ params: billingBranchIdParamSchema, body: setUpAutopaySchema }),
+  setUpAutopayController
+);
+billingRouter.post(
+  "/branches/:branchId/autopay/cancel",
+  canManage,
+  validate({ params: billingBranchIdParamSchema, body: cancelAutopaySchema }),
+  cancelAutopayController
+);
+
+billingRouter.get("/invoices",validate({ query: invoiceListQuerySchema }), listInvoicesController);
 billingRouter.get("/invoices/:invoiceId", validate({ params: invoiceIdParamSchema }), getInvoiceController);
 billingRouter.get("/invoices/:invoiceId/pdf", validate({ params: invoiceIdParamSchema }), invoicePdfController);
 

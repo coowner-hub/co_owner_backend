@@ -15,6 +15,8 @@ import {
 import BadRequestError from "../utils/errors/bad-request-error.js";
 import { AuditAction } from "../constants/audit-actions.js";
 import { auditPaymentAction, getAuditContext } from "../services/audit-log.service.js";
+import { cancelPaymentLinkFor } from "../services/razorpay-billing.service.js";
+import { findPaymentGatewayLink } from "../repositories/payment.repository.js";
 
 export const getPendingPaymentsController: RequestHandler = asyncHandler(
   async (_req, res) => {
@@ -79,6 +81,10 @@ export const rejectPaymentController: RequestHandler = asyncHandler(
     await auditPaymentAction(getAuditContext(req), AuditAction.PAYMENT_REJECTED, paymentId, {
       metadata: { notes: body.verificationNotes },
     });
+
+    // A Razorpay payment link for this payment must stop accepting money.
+    const linked = await findPaymentGatewayLink(paymentId);
+    if (linked) await cancelPaymentLinkFor(linked);
 
     sendResponse(res, 200, {
       message: "Payment rejected successfully",

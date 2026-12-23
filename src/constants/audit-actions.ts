@@ -71,6 +71,34 @@ export enum AuditAction {
   FLAG_OVERRIDE_SET = "FLAG_OVERRIDE_SET",
   FLAG_OVERRIDE_REMOVED = "FLAG_OVERRIDE_REMOVED",
 
+  // Razorpay
+  PAYMENT_LINK_CREATED = "PAYMENT_LINK_CREATED",
+  AUTOPAY_SET_UP = "AUTOPAY_SET_UP",
+  AUTOPAY_CANCELLED = "AUTOPAY_CANCELLED",
+
+  // Support tickets
+  TICKET_CREATED = "TICKET_CREATED",
+  TICKET_UPDATED = "TICKET_UPDATED",
+  TICKET_REPLIED = "TICKET_REPLIED",
+  TICKET_NOTE_ADDED = "TICKET_NOTE_ADDED",
+
+  // Messaging and system
+  MESSAGING_SETTINGS_UPDATED = "MESSAGING_SETTINGS_UPDATED",
+  TEMPLATE_CREATED = "TEMPLATE_CREATED",
+  TEMPLATE_UPDATED = "TEMPLATE_UPDATED",
+  TEMPLATE_SUBMITTED = "TEMPLATE_SUBMITTED",
+  TEMPLATES_SYNCED = "TEMPLATES_SYNCED",
+  TEMPLATE_DELETED = "TEMPLATE_DELETED",
+  TEST_MESSAGE_SENT = "TEST_MESSAGE_SENT",
+  WEBHOOK_RETRIED = "WEBHOOK_RETRIED",
+
+  // Onboarding and danger zone
+  TENANT_NUDGED = "TENANT_NUDGED",
+  TENANT_IMPERSONATED = "TENANT_IMPERSONATED",
+  IMPERSONATION_ENDED = "IMPERSONATION_ENDED",
+  TENANT_DATA_EXPORTED = "TENANT_DATA_EXPORTED",
+  TENANT_DELETED = "TENANT_DELETED",
+
   // Exports
   AUDIT_LOG_EXPORTED = "AUDIT_LOG_EXPORTED",
 }
@@ -129,6 +157,26 @@ export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
   FLAG_RESTORED: "Flag restored",
   FLAG_OVERRIDE_SET: "Flag override",
   FLAG_OVERRIDE_REMOVED: "Flag override removed",
+  PAYMENT_LINK_CREATED: "Payment link created",
+  AUTOPAY_SET_UP: "Autopay set up",
+  AUTOPAY_CANCELLED: "Autopay cancelled",
+  TICKET_CREATED: "Ticket created",
+  TICKET_UPDATED: "Ticket updated",
+  TICKET_REPLIED: "Ticket reply",
+  TICKET_NOTE_ADDED: "Ticket internal note",
+  MESSAGING_SETTINGS_UPDATED: "Messaging settings changed",
+  TEMPLATE_CREATED: "Template created",
+  TEMPLATE_UPDATED: "Template updated",
+  TEMPLATE_SUBMITTED: "Template submitted",
+  TEMPLATES_SYNCED: "Templates synced",
+  TEMPLATE_DELETED: "Template deleted",
+  TEST_MESSAGE_SENT: "Test message",
+  WEBHOOK_RETRIED: "Webhook retried",
+  TENANT_NUDGED: "Onboarding nudge",
+  TENANT_IMPERSONATED: "View as tenant",
+  IMPERSONATION_ENDED: "View as tenant ended",
+  TENANT_DATA_EXPORTED: "Tenant data export",
+  TENANT_DELETED: "Tenant deleted",
   AUDIT_LOG_EXPORTED: "Export",
 };
 
@@ -146,4 +194,11 @@ export enum AuditEntity {
   TENANT_NOTE = "TenantNote",
   FEATURE_FLAG = "FeatureFlag",
   AUDIT_LOG = "AuditLog",
+  AUTOPAY_MANDATE = "AutopayMandate",
+  SUPPORT_TICKET = "SupportTicket",
+  MESSAGE_TEMPLATE = "MessageTemplate",
+  MESSAGE_LOG = "MessageLog",
+  MESSAGING_SETTINGS = "MessagingSettings",
+  WEBHOOK_EVENT = "WebhookEvent",
+  IMPERSONATION_SESSION = "ImpersonationSession",
 }

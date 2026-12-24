@@ -486,6 +486,10 @@ export const findTenantPayments = async (
             id: true,
             billingCycle: true,
             changeType: true,
+            status: true,
+            startsAt: true, // period this payment covers
+            endsAt: true,
+            graceEndsAt: true,
             plan: { select: { code: true, name: true } },
             branch: { select: { id: true, name: true, code: true } },
           },

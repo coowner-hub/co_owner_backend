@@ -1518,6 +1518,7 @@ const operations: Operation[] = [
   {
     method: "get", path: `${TENANTS_PATH}/:adminId/payments`, tag: TEN_TAG, auth: P(TENANTS, VIEW),
     summary: "Payment history across the tenant's branches",
+    description: "Each row's `subscription` gives the period the payment covers (`startsAt`, `endsAt`), the subscription's `status`, and `graceEndsAt` while it is past due. A trial row has no payment, so it is not listed.",
     params: tenantIdParamSchema, query: tenantPaymentsQuerySchema, data: { type: "array", items: anyObject }, paginated: true,
   },
   {

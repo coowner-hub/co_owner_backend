@@ -8,6 +8,7 @@ import ForbiddenError from "../utils/errors/forbidden-error.js";
 const allowedOrigins = [
   envConfig.CLIENT_URL,
   envConfig.PRODUCTION_CLIENT_URL,
+  envConfig.FRONTEND_URL
 ].filter((origin): origin is string => Boolean(origin));
 
 // A page served by this API calling this API (e.g. Swagger UI "Try it out" at

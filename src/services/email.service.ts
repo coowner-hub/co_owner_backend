@@ -11,7 +11,7 @@ export const sendPasswordResetEmail = async ({
 }: SendPasswordResetEmailInput): Promise<void> => {
   const resetUrl = new URL(
     "/auth/reset-password",
-    envConfig.NODE_ENV !== "production" ? envConfig.CLIENT_URL : envConfig.FRONTEND_URL
+    envConfig.NODE_ENV !== "production" ? envConfig.CLIENT_URL : envConfig.PRODUCTION_CLIENT_URL
   );
 
   resetUrl.searchParams.set("token", resetToken);

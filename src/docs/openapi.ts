@@ -71,6 +71,7 @@ import {
   tenantBranchIdParamSchema,
   tenantExportQuerySchema,
   tenantIdParamSchema,
+  tenantCitiesQuerySchema,
   tenantListQuerySchema,
   tenantNoteSchema,
   tenantPageQuerySchema,
@@ -1468,6 +1469,13 @@ const operations: Operation[] = [
     summary: "List tenants (search, filters, sort)",
     description: "`search` matches owner name, business name, email or phone. `subscription`: PAID, TRIAL, PENDING_PAYMENT, PAST_DUE (a branch in its grace days) or EXPIRED (no branch has a running plan, trial or grace).",
     query: tenantListQuerySchema, data: { type: "array", items: ref("TenantRow") }, paginated: true,
+  },
+  {
+    method: "get", path: `${TENANTS_PATH}/cities`, tag: TEN_TAG, auth: P(TENANTS, VIEW),
+    summary: "Cities that have tenants (for the city filter dropdown)",
+    description: "Distinct cities from tenant profiles and branches, with the state and how many tenants are there; most tenants first. Spellings that differ only in case or spacing are merged. Pass a `city` value to `GET /tenants?city=...` to filter; leave `city` out for all cities. `search` narrows the list (type-ahead).",
+    query: tenantCitiesQuerySchema,
+    data: { type: "array", items: { type: "object", properties: { city: { type: "string", example: "Hyderabad" }, state: nullable({ type: "string", example: "Telangana" }), tenantCount: { type: "integer", example: 12 } } } },
   },
   {
     method: "get", path: `${TENANTS_PATH}/summary`, tag: TEN_TAG, auth: P(TENANTS, VIEW),

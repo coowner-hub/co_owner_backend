@@ -444,6 +444,30 @@ export const createTenantNote = async (adminId: string, authorId: string, body: 
   return prisma.tenantNote.create({ data: { adminId, authorId, body }, select: noteSelect });
 };
 
+// ---- Cities (filter dropdown) ----
+
+// Every (tenant, city) pair: the tenant's profile city and its branches'
+// cities. Same sources as the `city` filter in buildTenantWhere.
+export const findTenantCityRows = async () => {
+  const tenant = { role: UserRole.ADMIN, deletedAt: null } satisfies Prisma.UserWhereInput;
+
+  const [profiles, branches] = await prisma.$transaction([
+    prisma.adminProfile.findMany({
+      where: { user: tenant, city: { not: null } },
+      select: { userId: true, city: true, state: true },
+    }),
+    prisma.branch.findMany({
+      where: { ...notDeletedBranch, admin: tenant, city: { not: null } },
+      select: { adminId: true, city: true, state: true },
+    }),
+  ]);
+
+  return [
+    ...profiles.map((row) => ({ adminId: row.userId, city: row.city, state: row.state })),
+    ...branches.map((row) => ({ adminId: row.adminId, city: row.city, state: row.state })),
+  ];
+};
+
 // ---- Payments ----
 
 export const findTenantPayments = async (

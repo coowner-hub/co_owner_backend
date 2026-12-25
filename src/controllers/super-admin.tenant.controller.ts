@@ -26,6 +26,7 @@ import {
   getTenantSummary,
   listTenantBranches,
   listTenantNotes,
+  listTenantCities,
   listTenantPayments,
   listTenants,
   resetTenantPassword,
@@ -54,6 +55,7 @@ import type {
   TenantListQuery,
   TenantNoteBody,
   TenantPageQuery,
+  TenantCitiesQuery,
   TenantPaymentsQuery,
   TenantStatusBody,
 } from "../schemas/super-admin.tenant.schema.js";
@@ -82,6 +84,13 @@ export const tenantSummaryController = asyncHandler(async (_req, res) => {
   sendResponse(res, HttpStatus.OK, {
     message: "Tenant summary fetched successfully",
     data: await getTenantSummary(),
+  });
+});
+
+export const tenantCitiesController = asyncHandler(async (req, res) => {
+  sendResponse(res, HttpStatus.OK, {
+    message: "Cities fetched successfully",
+    data: await listTenantCities(req.query as unknown as TenantCitiesQuery),
   });
 });
 

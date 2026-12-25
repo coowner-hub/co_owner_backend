@@ -64,6 +64,12 @@ export const tenantListQuerySchema = z.intersection(
   })
 );
 
+export const tenantCitiesQuerySchema = z.object({
+  search: optionalQueryString(100),
+});
+
+export type TenantCitiesQuery = z.infer<typeof tenantCitiesQuerySchema>;
+
 // ---- Tenant actions ----
 
 export const tenantStatusSchema = z.object({

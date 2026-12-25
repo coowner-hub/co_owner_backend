@@ -23,6 +23,7 @@ import {
   tenantListQuerySchema,
   tenantNoteSchema,
   tenantPageQuerySchema,
+  tenantCitiesQuerySchema,
   tenantPaymentsQuerySchema,
   tenantStatusSchema,
 } from "../schemas/super-admin.tenant.schema.js";
@@ -49,6 +50,7 @@ import {
   suspendTenantBranchController,
   suspendTenantController,
   tenantActivityController,
+  tenantCitiesController,
   tenantPaymentsController,
   tenantSummaryController,
   updateTenantBranchController,
@@ -86,6 +88,7 @@ router.use(authenticate, requirePasswordChangeComplete);
 // ---- Tenant list ----
 router.get("/", tenantsView, validate({ query: tenantListQuerySchema }), listTenantsController);
 router.get("/summary", tenantsView, tenantSummaryController);
+router.get("/cities", tenantsView, validate({ query: tenantCitiesQuerySchema }), tenantCitiesController);
 router.get("/export", tenantsView, validate({ query: tenantExportQuerySchema }), exportTenantsController);
 router.post("/", tenantsEdit, validate({ body: createAdminSchema }), createTenantController);
 

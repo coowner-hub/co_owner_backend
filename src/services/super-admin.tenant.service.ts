@@ -10,6 +10,7 @@ import {
   findTenantBranchDetail,
   findTenantBranches,
   findTenantById,
+  findTenantCityRows,
   findTenantNotes,
   findTenantPage,
   findTenantPayments,
@@ -28,6 +29,7 @@ import type {
   TenantExportQuery,
   TenantListQuery,
   TenantPageQuery,
+  TenantCitiesQuery,
   TenantPaymentsQuery,
 } from "../schemas/super-admin.tenant.schema.js";
 import { getPagination, getPaginationMeta } from "../utils/pagination.js";
@@ -133,6 +135,41 @@ export const listTenants = async (query: TenantListQuery) => {
 };
 
 // Counts for the list tabs. Not affected by the list filters.
+// Cities for the tenant-list filter dropdown. Spellings that differ only in
+// case or spacing ("hyderabad", "Hyderabad ") are one city, shown with its
+// most common spelling. tenantCount counts each tenant once per city.
+export const listTenantCities = async (query: TenantCitiesQuery) => {
+  const rows = await findTenantCityRows();
+  const groups = new Map<string, { spellings: Map<string, number>; states: Map<string, number>; tenants: Set<string> }>();
+  const bump = (map: Map<string, number>, key: string) => map.set(key, (map.get(key) ?? 0) + 1);
+  const mostCommon = (map: Map<string, number>) =>
+    [...map.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? null;
+
+  for (const row of rows) {
+    const city = row.city?.trim().replace(/\s+/g, " ");
+    if (!city) continue;
+
+    const key = city.toLowerCase();
+    const group = groups.get(key) ?? { spellings: new Map(), states: new Map(), tenants: new Set<string>() };
+    bump(group.spellings, city);
+    const state = row.state?.trim().replace(/\s+/g, " ");
+    if (state) bump(group.states, state);
+    group.tenants.add(row.adminId);
+    groups.set(key, group);
+  }
+
+  const search = query.search?.toLowerCase();
+
+  return [...groups.entries()]
+    .filter(([key]) => !search || key.includes(search))
+    .map(([, group]) => ({
+      city: mostCommon(group.spellings) as string,
+      state: mostCommon(group.states),
+      tenantCount: group.tenants.size,
+    }))
+    .sort((a, b) => b.tenantCount - a.tenantCount || a.city.localeCompare(b.city));
+};
+
 export const getTenantSummary = async () => {
   const now = new Date();
   const where = (filter: TenantExportQuery) => buildTenantWhere(filter, now);

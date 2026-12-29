@@ -1,3 +1,4 @@
+import { handleCampaignLinkPaid } from "./campaign.service.js";
 import logger from "../config/logger.js";
 import prisma from "../config/db.js";
 import { Prisma } from "../../generated/prisma/client.js";
@@ -127,7 +128,10 @@ const handlePaymentLinkPaid = async (payload: Record<string, any>): Promise<Even
     where: { OR: [{ gatewayOrderId: link.id }, ...(link.reference_id ? [{ id: link.reference_id }] : [])] },
   });
 
-  if (!payment) return { status: "IGNORED", note: `No payment for link ${link.id}` };
+  if (!payment) {
+    const campaign = await handleCampaignLinkPaid(link.id, paid);
+    return campaign ?? { status: "IGNORED", note: `No payment for link ${link.id}` };
+  }
   if (payment.gatewayPaymentId === paid.id) return { status: "IGNORED", note: "Already recorded" };
 
   if (payment.status !== "PENDING") {

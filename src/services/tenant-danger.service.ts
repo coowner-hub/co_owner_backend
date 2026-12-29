@@ -310,6 +310,10 @@ export const deleteTenant = async (adminId: string, body: { confirmBusinessName:
       data: { status: "CLOSED", closedAt: now },
     });
     await tx.impersonationSession.updateMany({ where: { adminId, endedAt: null }, data: { endedAt: now } });
+    const campaigns = await tx.marketingCampaign.updateMany({
+      where: { adminId, status: { in: ["DRAFT", "PENDING_REVIEW", "REJECTED", "AWAITING_PAYMENT", "SCHEDULED", "SENDING"] } },
+      data: { status: "CANCELLED", cancelledAt: now, cancelReason: "Tenant deleted" },
+    });
 
     return {
       branches: branchIds.length,
@@ -318,6 +322,7 @@ export const deleteTenant = async (adminId: string, body: { confirmBusinessName:
       pendingPaymentsClosed: payments.count,
       sessionsRevoked: sessions.count,
       ticketsClosed: tickets.count,
+      campaignsCancelled: campaigns.count,
     };
   });
 

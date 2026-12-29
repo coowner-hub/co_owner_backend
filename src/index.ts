@@ -22,10 +22,12 @@ import tenantRouter from "./routes/super-admin.tenant.routes.js";
 import billingRouter from "./routes/billing.routes.js";
 import webhookRouter from "./routes/webhook.routes.js";
 import { staffTicketRouter, tenantTicketRouter } from "./routes/ticket.routes.js";
+import marketingRouter from "./routes/marketing.routes.js";
 import { messagingRouter, systemRouter } from "./routes/messaging.routes.js";
 import { dashboardRouter, onboardingRouter } from "./routes/dashboard.routes.js";
 import { requestMetrics } from "./middlewares/metrics.middleware.js";
 import { startTrialExpiryJob, stopTrialExpiryJob } from "./jobs/trial-expiry.job.js";
+import { startCampaignJob, stopCampaignJob } from "./jobs/campaign.job.js";
 import swaggerUi from "swagger-ui-express";
 import { buildOpenApiDocument } from "./docs/openapi.js";
 import corsConfig from "./config/cors.config.js";
@@ -130,6 +132,9 @@ app.use("/api/v1/super-admin/onboarding", onboardingRouter);
 app.use("/api/v1/super-admin/tickets", staffTicketRouter);
 app.use("/api/v1/support/tickets", tenantTicketRouter);
 
+// Tenant marketing campaigns (WhatsApp), business owners
+app.use("/api/v1/marketing", marketingRouter);
+
 // WhatsApp messaging and system status
 app.use("/api/v1/super-admin/messaging", messagingRouter);
 app.use("/api/v1/super-admin/system", systemRouter);
@@ -154,7 +159,10 @@ const startServer = async (): Promise<void> => {
     });
 
     // Background jobs (RUN_JOBS=false turns them off in this process)
-    if (envConfig.RUN_JOBS) startTrialExpiryJob();
+    if (envConfig.RUN_JOBS) {
+      startTrialExpiryJob();
+      startCampaignJob();
+    }
     else logger.info("Background jobs are off in this process (RUN_JOBS=false)");
 
     // Graceful shutdown
@@ -162,6 +170,7 @@ const startServer = async (): Promise<void> => {
       logger.info(`${signal} received. Shutting down...`);
 
       stopTrialExpiryJob();
+      stopCampaignJob();
 
       server.close(async () => {
         try {

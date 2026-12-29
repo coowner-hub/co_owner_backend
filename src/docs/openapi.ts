@@ -129,6 +129,29 @@ import {
 } from "../schemas/dashboard.schema.js";
 import { deleteTenantSchema, impersonateSchema, impersonationIdParamSchema } from "../schemas/tenant-danger.schema.js";
 import { MESSAGE_PURPOSES } from "../constants/messaging.js";
+import {
+  approvePassedSchema,
+  campaignIdParamSchema,
+  campaignReviewQuerySchema,
+  cancelCampaignSchema,
+  costsQuerySchema,
+  createCampaignSchema,
+  customerConsentSchema,
+  customerIdParamSchema,
+  estimateCampaignSchema,
+  healthOverviewQuerySchema,
+  healthTenantParamSchema,
+  markCampaignPaidSchema,
+  messageOwnerSchema,
+  payCampaignSchema,
+  rejectCampaignSchema,
+  tenantCampaignListQuerySchema,
+  tenantCancelCampaignSchema,
+  tenantHealthDetailQuerySchema,
+  tenantHealthQuerySchema,
+  updateCampaignSchema,
+  updateTenantMessagingSchema,
+} from "../schemas/campaign.schema.js";
 import { PermissionArea, PermissionLevel } from "../constants/permissions.js";
 import { AuditAction } from "../constants/audit-actions.js";
 import { PlatformRole, Role, UserStatus } from "../../generated/prisma/enums.js";
@@ -902,6 +925,46 @@ const componentSchemas: Record<string, JsonSchema> = {
       createdAt: dateTime,
     },
   },
+  Campaign: {
+    type: "object",
+    properties: {
+      id: { type: "string" },
+      name: { type: "string" },
+      status: { type: "string", enum: ["DRAFT", "PENDING_REVIEW", "REJECTED", "AWAITING_PAYMENT", "SCHEDULED", "SENDING", "SENT", "CANCELLED", "FAILED"] },
+      tenant: anyObject,
+      branch: nullable(anyObject),
+      audience: { type: "object", properties: { type: { type: "string" }, days: nullable({ type: "integer" }), minVisits: nullable({ type: "integer" }), label: { type: "string", example: "Inactive 30 days" } } },
+      messageText: { type: "string" },
+      footerText: nullable({ type: "string" }),
+      offer: nullable({ type: "string" }),
+      preview: { type: "object", properties: { header: { type: "string" }, body: { type: "string" }, footer: nullable({ type: "string" }) } },
+      sendAt: dateTime,
+      recipientCount: { type: "integer" },
+      template: nullable(anyObject),
+      price: { type: "object", properties: { pricePerMessage: nullable({ type: "string" }), grossAmount: nullable({ type: "string" }), creditApplied: nullable({ type: "string" }), taxableAmount: nullable({ type: "string" }), taxAmount: nullable({ type: "string" }), totalAmount: nullable({ type: "string" }) } },
+      payment: { type: "object", properties: { status: { type: "string", enum: ["NOT_REQUIRED", "PENDING", "PAID"] }, method: nullable({ type: "string" }), linkUrl: nullable({ type: "string" }), paidAt: nullable(dateTime) } },
+      review: anyObject,
+      delivery: { type: "object", properties: { sentCount: { type: "integer" }, skippedCount: { type: "integer" }, creditIssued: { type: "string" }, holdReason: nullable({ type: "string" }), sentAt: nullable(dateTime) } },
+      checks: { type: "array", items: { type: "object", properties: { key: { type: "string" }, label: { type: "string" }, passed: { type: "boolean" }, detail: nullable({ type: "string" }) } } },
+    },
+  },
+  TenantHealthRow: {
+    type: "object",
+    properties: {
+      tenant: anyObject,
+      quality: { type: "string", enum: ["GREEN", "MEDIUM", "LOW"] },
+      sent: { type: "integer" },
+      delivered: { type: "integer" },
+      deliveryRate: nullable({ type: "number" }),
+      failed: { type: "integer" },
+      failureRate: nullable({ type: "number" }),
+      optOuts: { type: "integer" },
+      optOutRate: nullable({ type: "number" }),
+      marketing: { type: "string", enum: ["ACTIVE", "PAUSED"] },
+      dailyLimit: { type: "integer" },
+      approvalMode: { type: "string", enum: ["EVERY_CAMPAIGN", "AUTO_IF_CHECKS_PASS"] },
+    },
+  },
   OnboardingRow: {
     type: "object",
     properties: {
@@ -1106,6 +1169,10 @@ const TKT_APP_TAG = "Support tickets (tenant app)";
 const MSG = "/api/v1/super-admin/messaging";
 const MSG_TAG = "Messaging (WhatsApp)";
 const SYSTEM = "/api/v1/super-admin/system";
+const CMP_TAG = "Messaging: campaign review";
+const HEALTH_TAG = "Messaging: tenant health and costs";
+const MKT = "/api/v1/marketing";
+const MKT_TAG = "Marketing (tenant app)";
 const PAYMENT_CHOICE_NOTE =
   "When money is due, send `paymentStatus` (SUCCESS = already received, PENDING = goes to the pending-payments list for verification) and `paymentMethod`.";
 
@@ -2032,6 +2099,156 @@ const operations: Operation[] = [
     params: tenantIdParamSchema, body: deleteTenantSchema, data: anyObject,
   },
 
+  // ---- Messaging and health (new design) ----
+  {
+    method: "get", path: `${MSG}/overview`, tag: HEALTH_TAG, auth: P(MESSAGING, VIEW),
+    summary: "Header cards: sent, delivered, failed, waiting for approval",
+    description: "All WhatsApp messages (system and campaigns) in the window. `range`: today (default), yesterday, 7d, 30d, or `from` / `to` dates (India days). `sent.changePercent` compares with the previous window of the same length. `delivered.target` is the delivery target from messaging settings. `failed.byReason` groups Meta's error codes.",
+    query: healthOverviewQuerySchema, data: anyObject,
+  },
+  {
+    method: "get", path: `${MSG}/campaigns`, tag: CMP_TAG, auth: P(MESSAGING, VIEW),
+    summary: "Needs review: campaigns waiting for approval",
+    description: "Defaults to status PENDING_REVIEW, oldest first. Each row has the tenant's live `quality` (last 30 days) and `checks` (opted-in audience, opt-out line, template approved by WhatsApp, within daily limit, tenant quality not LOW, marketing not paused). `meta.needsReview` and `meta.passedAllChecks` drive the tab badge and the \"Approve N that passed all checks\" button. `status=ALL` (or another status) shows history.",
+    query: campaignReviewQuerySchema, data: { type: "array", items: anyObject }, paginated: true,
+  },
+  {
+    method: "get", path: `${MSG}/campaigns/export`, tag: CMP_TAG, auth: P(MESSAGING, VIEW),
+    summary: "Export the campaign list (CSV)", query: campaignReviewQuerySchema, csv: true,
+  },
+  {
+    method: "get", path: `${MSG}/campaigns/reject-reasons`, tag: CMP_TAG, auth: P(MESSAGING, VIEW),
+    summary: "Reasons for the reject dropdown", data: { type: "array", items: { type: "object", properties: { key: { type: "string" }, label: { type: "string" } } } },
+  },
+  {
+    method: "post", path: `${MSG}/campaigns/approve-passed`, tag: CMP_TAG, auth: P(MESSAGING, EDIT),
+    summary: "Approve every waiting campaign that passed all checks",
+    description: "Without a body: all PENDING_REVIEW campaigns whose checks all pass. With `campaignIds`: only those. Returns `approved` and `skipped` (with the reason). Each approval is audited as `CAMPAIGN_APPROVED`.",
+    body: approvePassedSchema, data: anyObject,
+  },
+  {
+    method: "get", path: `${MSG}/campaigns/:campaignId`, tag: CMP_TAG, auth: P(MESSAGING, VIEW),
+    summary: "Review page: campaign, preview, checks, tenant numbers",
+    description: "`estimatedCost` = messages x price per message (+ GST, less the tenant's credit). `tenantStats`: delivery and opt-out rates over 30 days and past campaigns approved / rejected. `nextCampaignId`: the next one in the queue.",
+    params: campaignIdParamSchema, data: ref("Campaign"),
+  },
+  {
+    method: "post", path: `${MSG}/campaigns/:campaignId/approve`, tag: CMP_TAG, auth: P(MESSAGING, EDIT),
+    summary: "Approve a campaign",
+    description: "Counts the audience again, fixes the price (MessagingSettings.campaignPricePerMessage x messages), uses the tenant's credit, adds GST, and moves it to AWAITING_PAYMENT (SCHEDULED if credit covered it). With Razorpay configured a payment link is created and e-mailed to the owner. Audited as `CAMPAIGN_APPROVED`.",
+    params: campaignIdParamSchema, data: ref("Campaign"),
+  },
+  {
+    method: "post", path: `${MSG}/campaigns/:campaignId/reject`, tag: CMP_TAG, auth: P(MESSAGING, EDIT),
+    summary: "Reject a campaign with a reason",
+    description: "For PENDING_REVIEW or AWAITING_PAYMENT. The owner gets the reason and note by e-mail and can edit and resubmit. A note is required when the reason is OTHER. Audited as `CAMPAIGN_REJECTED`.",
+    params: campaignIdParamSchema, body: rejectCampaignSchema, data: ref("Campaign"),
+  },
+  {
+    method: "post", path: `${MSG}/campaigns/:campaignId/mark-paid`, tag: CMP_TAG, auth: P(BILLING, EDIT),
+    summary: "Record a manual payment (cash, UPI, bank transfer)",
+    description: "For an AWAITING_PAYMENT campaign: it becomes SCHEDULED and the payment link is cancelled. Audited as `CAMPAIGN_MARKED_PAID`.",
+    params: campaignIdParamSchema, body: markCampaignPaidSchema, data: ref("Campaign"),
+  },
+  {
+    method: "post", path: `${MSG}/campaigns/:campaignId/cancel`, tag: CMP_TAG, auth: P(MESSAGING, FULL),
+    summary: "Cancel a campaign before it is sent",
+    description: "Anything paid comes back as tenant credit (before GST) for the next campaign. Not possible once SENDING. Audited as `CAMPAIGN_CANCELLED`.",
+    params: campaignIdParamSchema, body: cancelCampaignSchema, data: anyObject,
+  },
+  {
+    method: "get", path: `${MSG}/tenant-health`, tag: HEALTH_TAG, auth: P(MESSAGING, VIEW),
+    summary: "Tenant health: numbers by tenant",
+    description: "Tenants with messages in the window, plus any whose marketing is paused. `meta.byQuality` and `meta.paused` give counts for the filter chips.",
+    query: tenantHealthQuerySchema, data: { type: "array", items: ref("TenantHealthRow") }, paginated: true,
+  },
+  {
+    method: "get", path: `${MSG}/tenant-health/export`, tag: HEALTH_TAG, auth: P(MESSAGING, VIEW),
+    summary: "Export tenant health (CSV)", query: tenantHealthQuerySchema, csv: true,
+  },
+  {
+    method: "get", path: `${MSG}/tenant-health/:adminId`, tag: HEALTH_TAG, auth: P(MESSAGING, VIEW),
+    summary: "Side panel: marketing controls, numbers and why messages failed",
+    description: "`marketing`: status, pause reason, effective `dailyLimit` (custom or platform default), `approvalMode`, `creditBalance`. `failureReasons`: Number not on WhatsApp, Customer opted out, Template problem, Sending limit reached, Other.",
+    params: healthTenantParamSchema, query: tenantHealthDetailQuerySchema, data: anyObject,
+  },
+  {
+    method: "patch", path: `${MSG}/tenant-health/:adminId`, tag: HEALTH_TAG, auth: P(MESSAGING, FULL),
+    summary: "Pause / resume marketing, change daily limit or approval mode",
+    description: "`{ marketingStatus: \"ACTIVE\" }` = Resume sending. Pausing needs a `reason`; scheduled campaigns wait while paused. `dailyLimit: null` returns to the platform default. `approvalMode: AUTO_IF_CHECKS_PASS` lets campaigns that pass every check skip the queue. Audited as `TENANT_MARKETING_UPDATED`.",
+    params: healthTenantParamSchema, body: updateTenantMessagingSchema, data: anyObject,
+  },
+  {
+    method: "post", path: `${MSG}/tenant-health/:adminId/message-owner`, tag: HEALTH_TAG, auth: P(MESSAGING, EDIT),
+    summary: "Message the owner (e-mail)",
+    description: "Sends an e-mail to the tenant owner. 502 if it could not be sent. Audited as `TENANT_OWNER_MESSAGED`.",
+    params: healthTenantParamSchema, body: messageOwnerSchema, status: 201, data: anyObject,
+  },
+  {
+    method: "get", path: `${MSG}/costs`, tag: HEALTH_TAG, auth: P(MESSAGING, VIEW),
+    summary: "Costs: WhatsApp cost by tenant",
+    description: "Cost comes from Meta's pricing in the delivery webhooks x the rates in messaging settings. `share` is each tenant's % of the total; `billedToTenant` is what the tenant paid for campaigns in the window (before GST). `meta.totals`: cost, messages (with change), cost per message, billed to tenants, and system messages not linked to a tenant.",
+    query: costsQuerySchema, data: { type: "array", items: anyObject }, paginated: true,
+  },
+  {
+    method: "get", path: `${MSG}/costs/export`, tag: HEALTH_TAG, auth: P(MESSAGING, VIEW),
+    summary: "Export costs (CSV)", query: costsQuerySchema, csv: true,
+  },
+
+  // ---- Marketing (tenant app) ----
+  {
+    method: "get", path: `${MKT}/settings`, tag: MKT_TAG, auth: "tenant",
+    summary: "Marketing status, daily limit, credit, price per message, opted-in customers",
+    description: "Business owner (ADMIN) only. `audiences` lists the audience types for the form.", data: anyObject,
+  },
+  {
+    method: "post", path: `${MKT}/campaigns/estimate`, tag: MKT_TAG, auth: "tenant",
+    summary: "How many customers an audience reaches, and the price",
+    description: "Only customers who opted in to WhatsApp offers are counted. Price = recipients x price per message, less credit, plus GST.",
+    body: estimateCampaignSchema, data: anyObject,
+  },
+  {
+    method: "get", path: `${MKT}/campaigns`, tag: MKT_TAG, auth: "tenant",
+    summary: "My campaigns", query: tenantCampaignListQuerySchema, data: { type: "array", items: ref("Campaign") }, paginated: true,
+  },
+  {
+    method: "post", path: `${MKT}/campaigns`, tag: MKT_TAG, auth: "tenant",
+    summary: "Create a campaign (draft)",
+    description: "`messageText` may use `{name}` for the customer's first name (not at the very start or end). `footerText` defaults to \"Reply STOP to opt out\". Audiences: ALL_OPTED_IN, INACTIVE (+audienceDays), BIRTHDAYS_THIS_WEEK, FREQUENT (+audienceMinVisits), NEW_CUSTOMERS (+audienceDays); `branchId` limits it to that branch's customers.",
+    body: createCampaignSchema, status: 201, data: ref("Campaign"),
+  },
+  {
+    method: "get", path: `${MKT}/campaigns/:campaignId`, tag: MKT_TAG, auth: "tenant",
+    summary: "Campaign detail with checks", params: campaignIdParamSchema, data: ref("Campaign"),
+  },
+  {
+    method: "patch", path: `${MKT}/campaigns/:campaignId`, tag: MKT_TAG, auth: "tenant",
+    summary: "Edit a draft or rejected campaign", params: campaignIdParamSchema, body: updateCampaignSchema, data: ref("Campaign"),
+  },
+  {
+    method: "post", path: `${MKT}/campaigns/:campaignId/submit`, tag: MKT_TAG, auth: "tenant",
+    summary: "Submit for review",
+    description: "Counts the audience (400 if nobody opted in), creates the WhatsApp template and sends it to Meta, then the campaign waits in Koowner's review queue. Send time must be at least 10 minutes ahead. Tenants on auto-approval are approved at once when every check passes.",
+    params: campaignIdParamSchema, data: ref("Campaign"),
+  },
+  {
+    method: "post", path: `${MKT}/campaigns/:campaignId/pay`, tag: MKT_TAG, auth: "tenant",
+    summary: "Get the Razorpay payment link for an approved campaign",
+    description: "Returns the existing link if there is one (200). When paid, the campaign is scheduled automatically.",
+    params: campaignIdParamSchema, body: payCampaignSchema, status: 201, data: anyObject,
+  },
+  {
+    method: "post", path: `${MKT}/campaigns/:campaignId/cancel`, tag: MKT_TAG, auth: "tenant",
+    summary: "Cancel before sending", description: "Money paid comes back as credit (before GST).",
+    params: campaignIdParamSchema, body: tenantCancelCampaignSchema, data: anyObject,
+  },
+  {
+    method: "patch", path: `${MKT}/customers/:customerId/consent`, tag: MKT_TAG, auth: "tenant",
+    summary: "Record a customer's WhatsApp marketing consent (opt in / opt out)",
+    description: "Only opted-in customers get campaigns. A STOP reply on WhatsApp opts them out automatically.",
+    params: customerIdParamSchema, body: customerConsentSchema, data: anyObject,
+  },
+
   // ---- Staff and roles ----
   {
     method: "get", path: STAFF_PATH, tag: "Staff and roles", auth: P(STAFF, VIEW),
@@ -2141,6 +2358,9 @@ export const buildOpenApiDocument = () => ({
     { name: "Support tickets (staff)", description: "The super-admin ticket queue." },
     { name: "Support tickets (tenant app)", description: "Raised by business owners, managers and employees." },
     { name: "Messaging (WhatsApp)", description: "Meta Cloud API: templates, delivery analytics, settings." },
+    { name: CMP_TAG, description: "The \"Needs review\" tab: WhatsApp campaigns submitted by tenants. Flow: tenant submits -> PENDING_REVIEW -> approve -> AWAITING_PAYMENT -> tenant pays (Razorpay link) or staff marks paid -> SCHEDULED -> sent at sendAt from Koowner's number." },
+    { name: HEALTH_TAG, description: "Header cards, \"Tenant health\" and \"Costs\" tabs. Quality: GREEN / MEDIUM / LOW from failed and opted-out shares (LOW: 15%+ failed or 1.5%+ opt-outs; MEDIUM: 5%+ or 0.5%+)." },
+    { name: MKT_TAG, description: "For the tenant app (business owner, ADMIN, only). Campaigns go to opted-in customers from Koowner's WhatsApp number; the owner pays per campaign after approval." },
     { name: "System", description: "System status and webhook events." },
     { name: "Webhooks", description: "Called by Razorpay and Meta, not by the frontend." },
     { name: "Danger zone", description: "View as tenant (read-only), export all data, delete a tenant." },

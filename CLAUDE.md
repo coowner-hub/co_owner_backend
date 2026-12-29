@@ -19,6 +19,8 @@ npm run type-check   # tsc --noEmit (no linter or test runner is configured)
 
 There are no automated tests. To verify a change end to end, start a second server on a spare port (`PORT=8040 npx tsx src/index.ts`; the developer's own dev server normally holds 8000) and call the endpoints. Remove any test rows you create afterwards.
 
+When the test must not send real e-mail or must fake an integration, run the API in-process from a tsx script: set `process.env` first (`PORT`, `RUN_JOBS=false`, test Razorpay keys, `RAZORPAY_API_URL` pointing at a local mock), replace `transporter.sendMail` from `src/config/mail.config.ts`, then load `src/index.ts` with a dynamic `import()`. Static imports are hoisted and would read `.env` before your overrides. The dev database is shared, so clean up by the ids you created (subscriptions, payments, invoices and audit rows included) and put back any `BillingSettings` values you changed, such as `nextInvoiceNumber`.
+
 Prisma: the config file has a non-default name, **`prisma7.config.ts`**, so pass `--config` to every Prisma CLI command:
 
 ```bash
@@ -31,11 +33,11 @@ After a fresh clone, or after any schema change, run `prisma generate`. Code imp
 
 ## Environment
 
-[src/config/env.config.ts](src/config/env.config.ts) throws at import time if any required variable is missing. The required variables are `DATABASE_URL`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`, `FRONTEND_URL`, `CLIENT_URL` and `PRODUCTION_CLIENT_URL`. `.env.example` is out of date and does not list them all. CORS ([src/config/cors.config.ts](src/config/cors.config.ts)) accepts `CLIENT_URL`, `PRODUCTION_CLIENT_URL`, same-origin requests, and requests that have no Origin header. The DB adapter is created with `ssl.rejectUnauthorized: false`.
+[src/config/env.config.ts](src/config/env.config.ts) throws at import time if any required variable is missing. The required variables are `DATABASE_URL`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`, `FRONTEND_URL`, `CLIENT_URL` and `PRODUCTION_CLIENT_URL`. `.env.example` is out of date and does not list them all. CORS ([src/config/cors.config.ts](src/config/cors.config.ts)) accepts `CLIENT_URL`, `PRODUCTION_CLIENT_URL`, `FRONTEND_URL`, same-origin requests, and requests that have no Origin header. The DB adapter is created with `ssl.rejectUnauthorized: false`.
 
 Optional variables (the features they enable answer 503/400 "not configured", or skip WhatsApp sends, while they are missing): `RUN_JOBS` (default true; `false` keeps the subscription job out of this process), `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `RAZORPAY_API_URL`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_BUSINESS_ACCOUNT_ID`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_API_URL`.
 
-**No Redis or RabbitMQ (on purpose, for now).** Background work runs in-process through `runInBackground` ([src/utils/background-task.ts](src/utils/background-task.ts), 3 attempts), and the rate limiter ([src/middlewares/rate-limit.middleware.ts](src/middlewares/rate-limit.middleware.ts)) and request metrics are kept in memory, per process. `config/redis.ts` is an empty placeholder; system status reports both as `NOT_USED`. Don't add either without the user asking.
+**No Redis or RabbitMQ (on purpose, for now).** Background work runs in-process through `runInBackground` ([src/utils/background-task.ts](src/utils/background-task.ts), 3 attempts), and the rate limiter ([src/middlewares/rate-limit.middleware.ts](src/middlewares/rate-limit.middleware.ts)) and request metrics are kept in memory, per process. Two in-process jobs run when `RUN_JOBS` is on: the subscription job (every 15 minutes) and the campaign sender (every minute). `config/redis.ts` is an empty placeholder; system status reports both as `NOT_USED`. Don't add either without the user asking.
 
 ## Architecture
 
@@ -160,6 +162,16 @@ The newer services (razorpay-billing, webhook, ticket, messaging, dashboard, onb
 - `MessagingSettings` (id = 1) has the master switch `whatsappEnabled` and per-category rates for cost estimates. System messages are sent by **purpose** (`MESSAGE_PURPOSES` in [src/constants/messaging.ts](src/constants/messaging.ts) fixes each purpose's variables); `sendForPurpose` uses the APPROVED template linked to that purpose and returns SKIPPED when anything is missing. Never send WhatsApp any other way.
 - Templates are created as DRAFT, submitted to Meta, and updated by the `message_template_status_update` webhook or `templates/sync`. Delivery statuses come from the webhook and never move backwards.
 
+### Tenant marketing campaigns (Messaging and health page)
+
+- Tenants (business owners only) send WhatsApp offers to their own customers from **Koowner's one WhatsApp number**; Koowner reviews every campaign and the tenant **pays per campaign** after approval. Code: [src/services/campaign.service.ts](src/services/campaign.service.ts) (audience, checks, pricing, tenant and review actions, webhook hooks), [src/services/campaign-sender.service.ts](src/services/campaign-sender.service.ts), [src/services/messaging-health.service.ts](src/services/messaging-health.service.ts) (overview, tenant health, costs), constants in [src/constants/campaigns.ts](src/constants/campaigns.ts).
+- Routes: tenant app `/api/v1/marketing` (`authorizeRoles("ADMIN")`); super admin `/super-admin/messaging/overview`, `/campaigns...`, `/tenant-health...`, `/costs...` (area MESSAGING; `mark-paid` needs BILLING EDIT; pause / resume and cancel need FULL). The older messaging routes are unchanged.
+- Flow: DRAFT -> submit (counts the audience, creates a MARKETING `MessageTemplate` with `adminId` set and submits it to Meta) -> PENDING_REVIEW -> approve (price fixed: `MessagingSettings.campaignPricePerMessage` x recipients, minus `TenantMessagingSettings.creditBalance`, plus GST; a Razorpay link is created when configured) -> AWAITING_PAYMENT -> paid (`payment_link.paid`, routed from `handlePaymentLinkPaid` when the link is not a subscription payment's, or `mark-paid`) -> SCHEDULED -> the campaign job (every minute, `RUN_JOBS`) sends at `sendAt` -> SENT. Rejected campaigns are edited and resubmitted.
+- Only customers with `Customer.whatsappOptIn` are sent to. A STOP reply (incoming `messages` webhook) or Meta error 131050 opts them out and writes `MarketingOptOut`.
+- Money: never send more than was paid for. Unsent messages and messages WhatsApp later reports FAILED become tenant credit (before GST), used on the next approval; cancelling a paid campaign credits `grossAmount`. No GST invoice is issued for campaign payments yet.
+- Checks (live, not stored as truth): opted-in audience, opt-out line (`STOP` in the text or footer), template APPROVED, within the tenant's daily limit, quality not LOW, marketing not paused. Quality GREEN / MEDIUM / LOW comes from failed and opted-out shares over 30 days. Pausing is manual; `approvalMode: AUTO_IF_CHECKS_PASS` lets a tenant's passing campaigns skip review.
+- Campaign templates (`adminId` not null) are hidden from the system template list.
+
 ### Support tickets
 
 - [src/services/ticket.service.ts](src/services/ticket.service.ts). Staff queue `/super-admin/tickets` (area TICKETS); tenant side `/support/tickets` (ADMIN sees all the business's tickets, MANAGER the branch's plus their own, EMPLOYEE their own).
@@ -177,12 +189,14 @@ The newer services (razorpay-billing, webhook, ticket, messaging, dashboard, onb
 - **Export** returns everything stored for the tenant as JSON (no passwords, internal ticket notes or staff notes).
 - **Delete** is a soft, anonymising delete: subscriptions cancelled, autopay and links cancelled, users DISABLED with e-mail rewritten to `deleted+<id>@deleted.koowner.invalid` and phone cleared, sessions revoked, branches SUSPENDED and soft-deleted. Payments and invoices are kept.
 
+The two PDFs in `docs/` were printed from HTML that is not in the repo; to change one, rebuild it from HTML (headless Edge or Chrome `--print-to-pdf`).
+
 [docs/super-admin-operations-api.pdf](docs/super-admin-operations-api.pdf) is the frontend-facing guide to the Razorpay, reminder, dashboard, onboarding, ticket, messaging, system and danger-zone APIs and the tenant login. Update it if you change them.
 
 ### Gotchas
 
 - ESM with `NodeNext` resolution: relative imports in `.ts` files **must use the `.js` extension**.
-- [src/routes/super-admin.admin.routes.ts](src/routes/super-admin.admin.routes.ts) (`/super-admin/admins`) mounts the admin and branch routes on one router, so `/:branchId` shadows `/:adminId` and the admin update, suspend and activate routes are never reached. The frontend uses these URLs, so do not change them. The working replacements are in [src/routes/super-admin.tenant.routes.ts](src/routes/super-admin.tenant.routes.ts), under `/api/v1/super-admin/tenants`. Branch routes there are `/tenants/branches/:branchId/...` and are registered before `/:adminId`, as are `/summary` and `/export`. Keep that order when you add routes. Subscription changes on that router use the BILLING permission area; everything else uses TENANTS.
+- [src/routes/super-admin.admin.routes.ts](src/routes/super-admin.admin.routes.ts) (`/super-admin/admins`) mounts the admin and branch routes on one router, so `/:branchId` shadows `/:adminId` and the admin update, suspend and activate routes are never reached. The frontend uses these URLs, so do not change them. The working replacements are in [src/routes/super-admin.tenant.routes.ts](src/routes/super-admin.tenant.routes.ts), under `/api/v1/super-admin/tenants`. Branch routes there are `/tenants/branches/:branchId/...` and are registered before `/:adminId`, as are `/summary`, `/cities`, `/export` and `/impersonations/:id/end`. On the messaging router, `/campaigns/reject-reasons`, `/campaigns/export`, `/campaigns/approve-passed` and `/tenant-health/export` come before their `/:id` routes. Keep that order when you add routes. Subscription changes on that router use the BILLING permission area; everything else uses TENANTS.
 - Query parameters validated with Zod use the helpers in [src/schemas/common.schema.ts](src/schemas/common.schema.ts), which treat an empty string as "not provided" and coerce numbers and dates.
 - Some models use soft delete (`deletedAt`). Repository queries filter on `deletedAt: null`.
 - The pino logger redacts `password`, tokens, and the authorization and cookie headers. In development it uses `pino-pretty`.

@@ -29,6 +29,10 @@ export const updateMessagingSettingsSchema = z
     marketingRate: z.number().min(0).max(100).optional(),
     utilityRate: z.number().min(0).max(100).optional(),
     authenticationRate: z.number().min(0).max(100).optional(),
+    // Tenant marketing campaigns
+    campaignPricePerMessage: z.number().min(0).max(100).optional(), // INR per message, before GST
+    defaultDailyLimit: z.number().int().min(0).max(100000).optional(),
+    deliveryTarget: z.number().min(0).max(100).optional(), // % target on the health page
   })
   .refine((body) => Object.keys(body).length > 0, "Send at least one field");
 

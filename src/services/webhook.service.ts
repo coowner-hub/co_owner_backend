@@ -1,3 +1,4 @@
+import { handleIncomingMessage } from "./campaign.service.js";
 import logger from "../config/logger.js";
 import prisma from "../config/db.js";
 import { Prisma } from "../../generated/prisma/client.js";
@@ -53,6 +54,9 @@ const handleWhatsAppEvent = async (payload: Record<string, any>): Promise<EventO
       if (change.field === "messages") {
         for (const status of value.statuses ?? []) {
           if (await applyStatusUpdate(status)) handled++;
+        }
+        for (const message of value.messages ?? []) {
+          if (await handleIncomingMessage(message)) handled++;
         }
       } else if (change.field === "message_template_status_update") {
         if (await applyTemplateStatusUpdate(value)) handled++;

@@ -333,6 +333,14 @@ model User {
   reviewedTaxRequests  TaxChangeRequest[]    @relation("TaxReviewer")        // super admin
   auditLogs            AuditLog[]           @relation("AuditActor")
   tenantAuditLogs      AuditLog[]           @relation("AuditTenant") // role = ADMIN
+  tenantTemplates          MessageTemplate[]         @relation("TemplateTenant")
+  messagingSettings        TenantMessagingSettings?  @relation("MessagingTenantSettings")
+  marketingPauses          TenantMessagingSettings[] @relation("MarketingPausedBy")
+  campaigns                MarketingCampaign[]       @relation("CampaignTenant")
+  createdCampaigns         MarketingCampaign[]       @relation("CampaignCreator")
+  reviewedCampaigns        MarketingCampaign[]       @relation("CampaignReviewer")
+  campaignsMarkedPaid      MarketingCampaign[]       @relation("CampaignMarkedPaidBy")
+  marketingOptOuts         MarketingOptOut[]         @relation("OptOutTenant")
   passwordResetTokens PasswordResetToken[]
   verifiedPayments SubscriptionPayment[] @relation("PaymentVerifier")
   featureOverrides TenantFeatureOverride[] @relation("FeatureOverrideTenant") // role = ADMIN
@@ -904,6 +912,10 @@ model MessagingSettings {
   marketingRate      Decimal @default(0.7846) @db.Decimal(10, 4)
   utilityRate        Decimal @default(0.115) @db.Decimal(10, 4)
   authenticationRate Decimal @default(0.115) @db.Decimal(10, 4)
+  // Tenant marketing campaigns
+  campaignPricePerMessage Decimal @default(1.00) @db.Decimal(10, 2) // what tenants pay per message, before GST
+  defaultDailyLimit       Int     @default(200) // campaign messages per tenant per day
+  deliveryTarget          Decimal @default(97) @db.Decimal(5, 2) // % shown on the health page
   updatedAt          DateTime @updatedAt
 }
 
@@ -927,12 +939,17 @@ model MessageTemplate {
   lastSyncedAt       DateTime?
   createdById        String
   createdBy          User             @relation("TemplateCreator", fields: [createdById], references: [id])
+  // Set for a tenant campaign's template; null = a Koowner system template.
+  adminId            String?
+  admin              User?            @relation("TemplateTenant", fields: [adminId], references: [id])
   createdAt          DateTime         @default(now())
   updatedAt          DateTime         @updatedAt
 
-  logs MessageLog[]
+  logs      MessageLog[]
+  campaigns MarketingCampaign[]
 
   @@unique([name, language])
+  @@index([adminId])
 }
 
 // One row per WhatsApp message sent (or tried). Status follows Meta's webhooks.
@@ -958,6 +975,10 @@ model MessageLog {
   cost              Decimal?          @db.Decimal(10, 4)
   sentById          String?           // staff, for test sends
   sentBy            User?             @relation("MessageSender", fields: [sentById], references: [id])
+  campaignId        String?           // tenant marketing campaign
+  campaign          MarketingCampaign? @relation(fields: [campaignId], references: [id])
+  customerId        String?
+  customer          Customer?         @relation(fields: [customerId], references: [id])
   sentAt            DateTime?
   deliveredAt       DateTime?
   readAt            DateTime?
@@ -968,6 +989,154 @@ model MessageLog {
   @@index([adminId, createdAt])
   @@index([status, createdAt])
   @@index([createdAt])
+  @@unique([campaignId, customerId])
+}
+
+// ----------------------------------------------------------------------------
+// TENANT MARKETING CAMPAIGNS (WhatsApp, from Koowner's number)
+// ----------------------------------------------------------------------------
+// Flow: DRAFT -> (submit) PENDING_REVIEW -> super admin approves -> AWAITING_PAYMENT
+// -> tenant pays (Razorpay link or marked paid) -> SCHEDULED -> SENDING -> SENT.
+// Rejected campaigns can be edited and resubmitted. Messages that could not be
+// sent are credited to the tenant (TenantMessagingSettings.creditBalance) and
+// taken off their next campaign.
+
+enum CampaignStatus {
+  DRAFT
+  PENDING_REVIEW
+  REJECTED
+  AWAITING_PAYMENT
+  SCHEDULED
+  SENDING
+  SENT
+  CANCELLED
+  FAILED
+}
+
+enum CampaignAudience {
+  ALL_OPTED_IN       // every opted-in customer
+  INACTIVE           // no visit in the last audienceDays days (but visited before)
+  BIRTHDAYS_THIS_WEEK
+  FREQUENT           // at least audienceMinVisits visits
+  NEW_CUSTOMERS      // added in the last audienceDays days
+}
+
+enum CampaignPaymentStatus {
+  NOT_REQUIRED
+  PENDING
+  PAID
+}
+
+enum MarketingStatus {
+  ACTIVE
+  PAUSED
+}
+
+enum CampaignApprovalMode {
+  EVERY_CAMPAIGN
+  AUTO_IF_CHECKS_PASS
+}
+
+// Per-tenant marketing controls, edited by the super admin.
+model TenantMessagingSettings {
+  adminId         String               @id
+  admin           User                 @relation("MessagingTenantSettings", fields: [adminId], references: [id])
+  marketingStatus MarketingStatus      @default(ACTIVE)
+  pausedReason    String?
+  pausedAt        DateTime?
+  pausedById      String?
+  pausedBy        User?                @relation("MarketingPausedBy", fields: [pausedById], references: [id])
+  dailyLimit      Int?                 // null = MessagingSettings.defaultDailyLimit
+  approvalMode    CampaignApprovalMode @default(EVERY_CAMPAIGN)
+  creditBalance   Decimal              @default(0) @db.Decimal(10, 2) // from unsent messages, before GST
+  updatedAt       DateTime             @updatedAt
+}
+
+model MarketingCampaign {
+  id                String                @id @default(cuid())
+  adminId           String
+  admin             User                  @relation("CampaignTenant", fields: [adminId], references: [id])
+  branchId          String?               // audience from this branch's visits; null = all branches
+  branch            Branch?               @relation(fields: [branchId], references: [id])
+  name              String
+  messageText       String                // tenant's text; {name} = customer's first name
+  footerText        String?
+  offer             String?               // e.g. "20% off, 7 days" (shown to reviewers)
+  audience          CampaignAudience
+  audienceDays      Int?
+  audienceMinVisits Int?
+  sendAt            DateTime
+  status            CampaignStatus        @default(DRAFT)
+  templateId        String?
+  template          MessageTemplate?      @relation(fields: [templateId], references: [id])
+
+  // Snapshot at submit, refreshed at approval
+  recipientCount    Int                   @default(0)
+  checks            Json?                 // [{ key, label, passed, detail }]
+
+  // Price (fixed at approval)
+  pricePerMessage   Decimal?              @db.Decimal(10, 2)
+  grossAmount       Decimal?              @db.Decimal(10, 2) // recipients x price
+  creditApplied     Decimal               @default(0) @db.Decimal(10, 2)
+  taxableAmount     Decimal?              @db.Decimal(10, 2)
+  taxAmount         Decimal?              @db.Decimal(10, 2)
+  totalAmount       Decimal?              @db.Decimal(10, 2) // what the tenant pays
+  paymentStatus     CampaignPaymentStatus @default(NOT_REQUIRED)
+  paymentMethod     PaymentMethod?
+  paymentReference  String?
+  gatewayLinkId     String?               @unique
+  gatewayLinkUrl    String?
+  gatewayPaymentId  String?               @unique
+  paidAt            DateTime?
+  markedPaidById    String?
+  markedPaidBy      User?                 @relation("CampaignMarkedPaidBy", fields: [markedPaidById], references: [id])
+
+  // Review
+  submittedAt       DateTime?
+  reviewedAt        DateTime?
+  reviewedById      String?
+  reviewedBy        User?                 @relation("CampaignReviewer", fields: [reviewedById], references: [id])
+  rejectionReason   String?
+  reviewNote        String?
+  autoApproved      Boolean               @default(false)
+
+  // Sending
+  sendingStartedAt  DateTime?
+  sentAt            DateTime?             // finished
+  sentCount         Int                   @default(0) // accepted by WhatsApp
+  skippedCount      Int                   @default(0) // not sent (opted out meanwhile, bad number, API error)
+  creditIssued      Decimal               @default(0) @db.Decimal(10, 2)
+  holdReason        String?               // why a scheduled campaign is waiting (paused, daily limit)
+  cancelledAt       DateTime?
+  cancelReason      String?
+
+  createdById       String
+  createdBy         User                  @relation("CampaignCreator", fields: [createdById], references: [id])
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+
+  messages MessageLog[]
+  optOuts  MarketingOptOut[]
+
+  @@index([status, submittedAt])
+  @@index([adminId, createdAt])
+  @@index([status, sendAt])
+}
+
+// A customer stopped marketing messages (STOP reply or set by the tenant).
+model MarketingOptOut {
+  id         String             @id @default(cuid())
+  adminId    String
+  admin      User               @relation("OptOutTenant", fields: [adminId], references: [id])
+  customerId String?
+  customer   Customer?          @relation(fields: [customerId], references: [id])
+  phone      String             // E.164 without "+"
+  source     String             // STOP_REPLY | TENANT
+  campaignId String?
+  campaign   MarketingCampaign? @relation(fields: [campaignId], references: [id])
+  createdAt  DateTime           @default(now())
+
+  @@index([adminId, createdAt])
 }
 
 // ----------------------------------------------------------------------------
@@ -1061,6 +1230,7 @@ model Branch {
   autopayMandates AutopayMandate[]
   tickets         SupportTicket[]
   messageLogs     MessageLog[]
+  campaigns       MarketingCampaign[]
 
   @@unique([adminId, code])
   @@index([adminId, status])
@@ -1184,12 +1354,19 @@ model Customer {
   dateOfBirth   DateTime? @db.Date
   notes         String?   // allergies, preferences
   loyaltyPoints Int       @default(0)
+  // WhatsApp marketing consent. Only opted-in customers get campaigns; a STOP
+  // reply (or the tenant) opts them out.
+  whatsappOptIn    Boolean   @default(false)
+  whatsappOptInAt  DateTime?
+  whatsappOptOutAt DateTime?
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
   deletedAt     DateTime?
 
   appointments Appointment[]
   sales        Sale[]
+  messageLogs  MessageLog[]
+  optOuts      MarketingOptOut[]
 
   @@unique([adminId, phone])
   @@index([adminId, name])

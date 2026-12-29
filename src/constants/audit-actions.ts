@@ -92,6 +92,14 @@ export enum AuditAction {
   TEST_MESSAGE_SENT = "TEST_MESSAGE_SENT",
   WEBHOOK_RETRIED = "WEBHOOK_RETRIED",
 
+  // Tenant marketing campaigns
+  CAMPAIGN_APPROVED = "CAMPAIGN_APPROVED",
+  CAMPAIGN_REJECTED = "CAMPAIGN_REJECTED",
+  CAMPAIGN_MARKED_PAID = "CAMPAIGN_MARKED_PAID",
+  CAMPAIGN_CANCELLED = "CAMPAIGN_CANCELLED",
+  TENANT_MARKETING_UPDATED = "TENANT_MARKETING_UPDATED",
+  TENANT_OWNER_MESSAGED = "TENANT_OWNER_MESSAGED",
+
   // Onboarding and danger zone
   TENANT_NUDGED = "TENANT_NUDGED",
   TENANT_IMPERSONATED = "TENANT_IMPERSONATED",
@@ -172,6 +180,12 @@ export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
   TEMPLATE_DELETED: "Template deleted",
   TEST_MESSAGE_SENT: "Test message",
   WEBHOOK_RETRIED: "Webhook retried",
+  CAMPAIGN_APPROVED: "Campaign approved",
+  CAMPAIGN_REJECTED: "Campaign rejected",
+  CAMPAIGN_MARKED_PAID: "Campaign marked paid",
+  CAMPAIGN_CANCELLED: "Campaign cancelled",
+  TENANT_MARKETING_UPDATED: "Tenant marketing settings changed",
+  TENANT_OWNER_MESSAGED: "Message to tenant owner",
   TENANT_NUDGED: "Onboarding nudge",
   TENANT_IMPERSONATED: "View as tenant",
   IMPERSONATION_ENDED: "View as tenant ended",
@@ -201,4 +215,6 @@ export enum AuditEntity {
   MESSAGING_SETTINGS = "MessagingSettings",
   WEBHOOK_EVENT = "WebhookEvent",
   IMPERSONATION_SESSION = "ImpersonationSession",
+  MARKETING_CAMPAIGN = "MarketingCampaign",
+  TENANT_MESSAGING_SETTINGS = "TenantMessagingSettings",
 }

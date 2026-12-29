@@ -39,6 +39,7 @@ import type {
   UpdateMessagingSettingsBody,
   UpdateTemplateBody,
 } from "../schemas/messaging.schema.js";
+import { onCampaignMessageFailed } from "./campaign.service.js";
 import BadRequestError from "../utils/errors/bad-request-error.js";
 import ConflictError from "../utils/errors/conflict-error.js";
 import NotFoundError from "../utils/errors/not-found-error.js";
@@ -238,6 +239,11 @@ export const applyStatusUpdate = async (update: StatusUpdate) => {
 
   if (Object.keys(data).length === 0) return false;
   await updateMessageLog(log.id, data);
+
+  // A campaign message the tenant paid for: credit it back (once).
+  if (data.status === "FAILED" && log.campaignId) {
+    await onCampaignMessageFailed(log.id, (data.errorCode as string | null | undefined) ?? null);
+  }
   return true;
 };
 
@@ -324,6 +330,7 @@ export const listPurposes = () =>
 
 export const listTemplates = (query: TemplateListQuery) =>
   findTemplates({
+    adminId: null, // tenant campaign templates are reviewed with their campaign
     ...(query.status && { status: query.status }),
     ...(query.category && { category: query.category }),
     ...(query.search && { name: { contains: query.search.toLowerCase() } }),

@@ -3,6 +3,7 @@ import os from "node:os";
 import prisma from "../config/db.js";
 import envConfig from "../config/env.config.js";
 import { getJobStatus } from "../jobs/trial-expiry.job.js";
+import { getCampaignJobStatus } from "../jobs/campaign.job.js";
 import { razorpayConfigured } from "../integrations/razorpay.js";
 import { whatsappConfigured } from "../integrations/whatsapp.js";
 import { getRequestMetrics } from "../middlewares/metrics.middleware.js";
@@ -75,7 +76,7 @@ export const getSystemStatus = async () => {
       redis: "NOT_USED",
       rabbitmq: "NOT_USED",
     },
-    jobs: { subscriptions: { ...job, runsHere: envConfig.RUN_JOBS } },
+    jobs: { subscriptions: { ...job, runsHere: envConfig.RUN_JOBS }, campaigns: getCampaignJobStatus() },
     backgroundTasks: tasks,
     webhooks: {
       last24Hours: webhookSummary,
